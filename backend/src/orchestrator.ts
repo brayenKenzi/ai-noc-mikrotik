@@ -1560,10 +1560,6 @@ export class NocOrchestrator {
           mendesak.push(
             `🌅 REDAMAN SFP KRITIS (${sfp.name}): RX ${sfp.rxPowerDbm ?? 'LOS'} dBm${sfp.temperatureC !== null ? ` · ${sfp.temperatureC}°C` : ''}`,
           );
-        } else if (sfp.health === 'warning') {
-          mendesak.push(
-            `⚠️ REDAMAN SFP MULAI TINGGI (${sfp.name}): RX ${sfp.rxPowerDbm} dBm`,
-          );
         }
       }
       if (interfacePingResult && (interfacePingResult.status === 'critical' || interfacePingResult.status === 'down')) {

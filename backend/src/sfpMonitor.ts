@@ -21,10 +21,14 @@ function parseFiniteNum(raw: string | undefined): number | null {
   return Number.isFinite(val) ? Math.round(val * 100) / 100 : null;
 }
 
+export function computeSfpWarnDbm(critDbm: number): number {
+  return Math.round((critDbm + 2) * 10) / 10;
+}
+
 export function parseSfpMonitorRow(
   ifaceName: string,
   row: Readonly<Record<string, string>>,
-  warnDbm = -20,
+  warnDbm = -22,
   critDbm = -24,
 ): SfpOpticalMetric {
   const modulePresent = row['sfp-module-present'] === 'true';
@@ -84,7 +88,7 @@ export async function pollRouterSfpOptics(
   const commands = sfpNames.map((n) => ['/interface/ethernet/monitor', `=numbers=${n}`, '=once=']);
   const outcomes = await pool.runTolerant(router.id, sfpConnOpts, commands);
 
-  const warnDbm = Math.max(critDbm + 3.5, -20);
+  const warnDbm = computeSfpWarnDbm(critDbm);
   const metrics: SfpOpticalMetric[] = [];
   for (let i = 0; i < sfpNames.length; i++) {
     const out = outcomes[i];
@@ -168,6 +172,9 @@ export class SfpOpticalWatchdog {
       }
 
       // Healthy or mild warning
+      const warnDbm = computeSfpWarnDbm(critDbm);
+      const nextHealth: SfpOpticalMetric['health'] =
+        m.rxPowerDbm !== null && m.rxPowerDbm <= warnDbm ? 'warning' : 'ok';
       const okStreak = prev.activeAlert ? prev.okStreak + 1 : 0;
       let activeAlert = prev.activeAlert;
       if (activeAlert && m.linkOk && (m.rxPowerDbm === null || m.rxPowerDbm >= critDbm + 1.5) && okStreak >= required) {
@@ -191,7 +198,7 @@ export class SfpOpticalWatchdog {
         okStreak,
         activeAlert,
       });
-      return m;
+      return m.health === nextHealth ? m : { ...m, health: nextHealth };
     });
 
     return { updatedOptics, events };

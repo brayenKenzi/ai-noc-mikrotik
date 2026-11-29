@@ -22,7 +22,7 @@ import { LinkWatchdogEngine, resolveRouterDutyProfile } from '../src/linkWatchdo
 import { TopologyStore } from '../src/topologyStore.js';
 import { PppoeMassDisconnectWatchdog } from '../src/pppoeWatchdog.js';
 import { AiMemoryStore, detectTeachingFact } from '../src/aiMemoryStore.js';
-import { SfpOpticalWatchdog, parseSfpMonitorRow } from '../src/sfpMonitor.js';
+import { SfpOpticalWatchdog, parseSfpMonitorRow, computeSfpWarnDbm } from '../src/sfpMonitor.js';
 import {
   extractCustomerLookupQuery,
   formatCustomerLookupPlainText,
@@ -898,13 +898,13 @@ describe('Human-in-the-Loop Approval Store & Deterministic Agent Diagnosis', () 
     const warnPort = parseSfpMonitorRow('sfp5-TO LOLAN-BANGO', {
       status: 'link-ok',
       'sfp-module-present': 'true',
-      'sfp-rx-power': '-21.023',
+      'sfp-rx-power': '-22.523',
       'sfp-tx-power': '-3',
       'sfp-temperature': '46',
       'sfp-vendor-name': 'Tarmoc',
     });
     assert.equal(warnPort.health, 'warning');
-    assert.equal(warnPort.rxPowerDbm, -21.02);
+    assert.equal(warnPort.rxPowerDbm, -22.52);
 
     const critPort = parseSfpMonitorRow('sfp5-TO LOLAN-BANGO', {
       status: 'link-ok',
@@ -922,6 +922,22 @@ describe('Human-in-the-Loop Approval Store & Deterministic Agent Diagnosis', () 
     const thirdEval = sfpWatch.evaluate(crs, [critPort], -24, 3);
     assert.equal(thirdEval.events.length, 1);
     assert.equal(thirdEval.events[0]?.kind, 'high_attenuation');
+
+    assert.equal(computeSfpWarnDbm(-25), -23);
+    const sfpWatchCustom = new SfpOpticalWatchdog();
+    const mildPortCustom = { ...warnPort, name: 'sfp2-LOLAN', rxPowerDbm: -21.94, health: 'warning' as const };
+    const evalOkCustom = sfpWatchCustom.evaluate(crs, [mildPortCustom], -25, 3);
+    assert.equal(evalOkCustom.events.length, 0);
+    assert.equal(evalOkCustom.updatedOptics[0]?.health, 'ok');
+
+    const warnPortCustom = { ...warnPort, name: 'sfp2-LOLAN', rxPowerDbm: -23.5, health: 'ok' as const };
+    const evalWarnCustom = sfpWatchCustom.evaluate(crs, [warnPortCustom], -25, 3);
+    assert.equal(evalWarnCustom.events.length, 0);
+    assert.equal(evalWarnCustom.updatedOptics[0]?.health, 'warning');
+
+    const critPortCustom = { ...warnPort, name: 'sfp2-LOLAN', rxPowerDbm: -25.2, health: 'ok' as const };
+    const evalCritCustom = sfpWatchCustom.evaluate(crs, [critPortCustom], -25, 3);
+    assert.equal(evalCritCustom.updatedOptics[0]?.health, 'critical');
 
     // 2. Customer Lookup Parser & Plain-Text Formatter
     assert.equal(extractCustomerLookupQuery('/cek budi_mongkonai'), 'budi_mongkonai');
