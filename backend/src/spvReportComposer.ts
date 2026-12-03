@@ -264,7 +264,7 @@ export async function composeSpvVerifiedIncidentReport(params: {
 
   let conclusion =
     failoverNotes.length > 0
-      ? `Terjadi gangguan pada jalur hulu (${involvedNames.join(', ')}), namun cabang distribusi tetap terpantau ONLINE melalui VPN CMK & WAN Backup Lolan (ether4-STR / vlan777-WAN-LOLAN). Layanan pelanggan tetap berjalan lewat failover sementara teknisi memperbaiki segmen FO backbone${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}.`
+      ? `Terjadi gangguan pada jalur hulu (${involvedNames.join(', ')}), namun cabang distribusi tetap terpantau ONLINE melalui Tunnel VPN CMK & WAN Backup cabang (ether1-STR / ether4-STR / vlan777-WAN-LOLAN). Layanan pelanggan tetap berjalan lewat failover sementara teknisi memperbaiki segmen FO backbone${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}.`
       : incidents.length > 1
         ? `Terdeteksi ${incidents.length} kejadian bersamaan pada ${involvedNames.join(', ')}. Kemungkinan kuat bersumber dari satu jalur distribusi/uplink yang sama${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}; silakan periksa titik hulu terlebih dahulu.`
         : `Gangguan pada ${involvedNames[0] ?? 'perangkat'} sudah melewati pengecekan ulang otomatis dan bukan sekadar penurunan trafik jam sepi. Disarankan pemeriksaan jalur fisik/perangkat terkait.`;
@@ -277,7 +277,7 @@ export async function composeSpvVerifiedIncidentReport(params: {
       'Hubungkan dengan fiberTopology jika ada beberapa router hilir terdampak bersamaan, dan beri saran tindakan paling tepat.',
       ...(failoverNotes.length > 0
         ? [
-            'PENTING: Jika failoverBranches berisi cabang yang tetap online, jelaskan dengan jelas bahwa pelanggan di cabang tersebut tetap terkaver lewat WAN Backup Lolan (ether4-STR / vlan777-WAN-LOLAN) & terpantau via VPN CMK sehingga tim lapangan cukup fokus menyambung kabel FO backbone yang putus.',
+            'PENTING: Jika failoverBranches berisi cabang yang tetap online, jelaskan dengan jelas bahwa pelanggan di cabang tersebut tetap terkaver lewat Tunnel VPN CMK & WAN Backup cabang (ether1-STR / ether4-STR / vlan777-WAN-LOLAN) sehingga tim lapangan cukup fokus menyambung kabel FO backbone yang putus.',
           ]
         : []),
       'DILARANG memakai tanda bintang (*), pagar (#), atau bullet.',

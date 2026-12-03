@@ -43,7 +43,9 @@ describe('VPN Failover Polling, Standby Backup Guard & FO Cut Correlation', () =
     assert.equal(isStandbyOrTunnelInterface('CMK'), true);
     assert.equal(isStandbyOrTunnelInterface('vlan777-WAN-LOLAN'), true);
     assert.equal(isStandbyOrTunnelInterface('bridge-WAN-LOLAN'), true);
+    assert.equal(isStandbyOrTunnelInterface('ether1-STR'), true);
     assert.equal(isStandbyOrTunnelInterface('ether4-STR'), true);
+    assert.equal(isStandbyOrTunnelInterface('<sstp-QAIREN>'), true);
     assert.equal(isStandbyOrTunnelInterface('sfp5-TO LOLAN-BANGO'), false);
 
     const bangoRouter: RouterDevice = {
@@ -240,5 +242,132 @@ describe('VPN Failover Polling, Standby Backup Guard & FO Cut Correlation', () =
     } finally {
       if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
     }
+  });
+
+  it('isolates Kotobangon corridor failover (SSTP 10.61.1.16 + ether1-STR) from Bango corridor', () => {
+    const rbKtg: RouterDevice = {
+      ...DEFAULT_ROUTERS.find((r) => r.id === 'rb750-qairen')!,
+      name: 'RB750Gr3-QairenNet-Kotobangon',
+      agentName: 'Nadia (RB Kotobangon)',
+      host: '10.29.0.1',
+      backupHost: '10.61.1.16',
+      simulated: false,
+    };
+
+    const ktgHealthyTel = makeTelemetry(rbKtg.id, true, [
+      { name: 'ether5-MONGKONAI', running: true, disabled: false, rxMbps: 42, txMbps: 12 },
+      { name: 'CMK', running: true, disabled: false, rxMbps: 0.1, txMbps: 0.1 },
+      { name: 'ether1-STR', running: true, disabled: false, rxMbps: 22, txMbps: 4 },
+    ]);
+    const telMap = new Map<string, RouterTelemetry>();
+    // Bango corridor CRS is offline, but Kotobangon corridor CRS & ether5-MONGKONAI are UP -> Kotobangon must NOT be flagged failover!
+    telMap.set('crs-backbone-03', makeTelemetry('crs-backbone-03', false, []));
+    telMap.set('crs-backbone-02', makeTelemetry('crs-backbone-02', true, []));
+    telMap.set(rbKtg.id, ktgHealthyTel);
+
+    const noFo = evaluateRouterFailoverState({
+      router: rbKtg,
+      tel: ktgHealthyTel,
+      allRouters: DEFAULT_ROUTERS,
+      telemetryMap: telMap,
+    });
+    assert.equal(noFo.failoverActive, false);
+
+    // Now Kotobangon CRS goes offline and RB Kotobangon is polled via SSTP 10.61.1.16
+    telMap.set('crs-backbone-02', makeTelemetry('crs-backbone-02', false, []));
+    const ktgFoTel = makeTelemetry(
+      rbKtg.id,
+      true,
+      [
+        { name: 'ether5-MONGKONAI', running: false, disabled: false, rxMbps: 0, txMbps: 0 },
+        { name: 'CMK', running: true, disabled: false, rxMbps: 0.9, txMbps: 0.4 },
+        { name: 'ether1-STR', running: true, disabled: false, rxMbps: 68.0, txMbps: 11.2 },
+      ],
+      { connectedViaBackupVpn: true, connectedHost: '10.61.1.16', activePppoeCount: 52, activeHotspotCount: 8 },
+    );
+    telMap.set(rbKtg.id, ktgFoTel);
+
+    const ktgFo = evaluateRouterFailoverState({
+      router: rbKtg,
+      tel: ktgFoTel,
+      allRouters: DEFAULT_ROUTERS,
+      telemetryMap: telMap,
+    });
+    assert.equal(ktgFo.failoverActive, true);
+    assert.ok(ktgFo.failoverSummary?.includes('10.61.1.16'));
+    assert.ok(ktgFo.failoverSummary?.includes('ether1-STR'));
+
+    const batch: VerifiedIncidentItem[] = [
+      {
+        key: 'offline:crs-backbone-02',
+        category: 'offline',
+        routerId: 'crs-backbone-02',
+        routerName: 'CRS-Kotobangon',
+        agentName: 'Sinta (CRS Kotobangon)',
+        headline: 'Router tidak terjangkau via API',
+        verificationNote: 'Tes ulang Ping 172.16.10.5: RTO 100%',
+        detectedAt: new Date().toISOString(),
+      },
+      {
+        key: 'linkdown:rb750-qairen:ether5-MONGKONAI',
+        category: 'link',
+        routerId: rbKtg.id,
+        routerName: rbKtg.name,
+        agentName: rbKtg.agentName,
+        headline: 'Link fisik ether5-MONGKONAI PUTUS / DOWN',
+        verificationNote: 'Tes ulang API ether5-MONGKONAI DOWN',
+        detectedAt: new Date().toISOString(),
+      },
+    ];
+    const ktgAgent: OfficeAgentView = {
+      key: rbKtg.id,
+      routerId: rbKtg.id,
+      nama: rbKtg.agentName,
+      tugas: rbKtg.name,
+      ruang: 'distribusi',
+      warna: '#3a86ff',
+      x: 0,
+      z: 0,
+      activity: 'kerja',
+      activityLabel: '🛡️ VPN FAILOVER',
+      ringkasan: ktgFo.failoverSummary!,
+      menunggu: [],
+      mendesak: [],
+      angka: [],
+      routerConfig: {
+        id: rbKtg.id,
+        name: rbKtg.name,
+        agentName: rbKtg.agentName,
+        dutyRole: 'branch_dist',
+        dutyLabel: 'Distribusi',
+        watchedInterfaces: [],
+        trafficDropThresholdPct: 55,
+        minTrafficMbps: 0,
+        interfacePing: null,
+        customPrompt: '',
+        deviceModel: 'RB750Gr3',
+        host: rbKtg.host,
+        backupHost: rbKtg.backupHost,
+        port: 8728,
+        useTls: false,
+        routerOsVersion: 'v6',
+        role: 'branch',
+        readUsername: 'noc_readonly',
+        hasCustomReadPassword: false,
+        simulated: false,
+      },
+      telemetry: { ...ktgFoTel, failoverActive: true, failoverSummary: ktgFo.failoverSummary },
+      telemetryHistory: [],
+      recentLogs: [],
+      pendingApprovals: [],
+      radiusTimeoutCount: 0,
+      hotspotFailedLoginCount: 0,
+      hotspotFailedUsers: [],
+    };
+    const { filteredIncidents, failoverNotes } = correlateFailoverIncidentBatch(batch, [ktgAgent]);
+    assert.equal(filteredIncidents.length, 1);
+    assert.equal(filteredIncidents[0]?.routerId, 'crs-backbone-02');
+    assert.equal(failoverNotes.length, 1);
+    assert.ok(failoverNotes[0]?.includes('ether1-STR'));
   });
 });

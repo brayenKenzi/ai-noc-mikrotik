@@ -31,8 +31,8 @@ export function isStandbyOrTunnelInterface(name: string): boolean {
   const clean = name.trim();
   return (
     /^cmk$/i.test(clean) ||
-    /^(l2tp|vpn|ovpn|sstp|pptp|wg|wireguard|eoip|vlan777|bridge-wan|ether4-str|ether5-str)/i.test(clean) ||
-    /(wan-lolan|vlan777|<l2tp-)/i.test(clean)
+    /^(l2tp|vpn|ovpn|sstp|pptp|wg|wireguard|eoip|vlan777|bridge-wan|ether1-str|ether4-str|ether5-str)/i.test(clean) ||
+    /(wan-lolan|vlan777|<l2tp-|<sstp-)/i.test(clean)
   );
 }
 

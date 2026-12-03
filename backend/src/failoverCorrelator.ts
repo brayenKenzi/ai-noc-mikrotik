@@ -8,7 +8,7 @@ export interface FailoverStatusResult {
 }
 
 const EXPECTED_UPSTREAM_IFACE_REGEX =
-  /^(ether2-mongkonai|vlan3333-butik|vlan444-uro|vlan666-esi|vlan1111-pit|vlan2222-dede)$/i;
+  /^(ether2-mongkonai|ether5-mongkonai|vlan3333-butik|vlan444-uro|vlan555-andika|vlan666-esi|vlan1111-pit|vlan2222-dede)$/i;
 
 export function isExpectedMongkonaiLinkInFailover(interfaceName: string): boolean {
   return EXPECTED_UPSTREAM_IFACE_REGEX.test(interfaceName.trim());
@@ -33,24 +33,36 @@ export function evaluateRouterFailoverState(params: {
   const isManagedFailoverBranch =
     router.id === 'rb750-dn-bangomolunow' ||
     router.id === 'rb750-dn-lolan' ||
+    router.id === 'rb750-qairen' ||
     Boolean(router.backupHost?.trim());
 
   if (!isManagedFailoverBranch) {
     return { failoverActive: false };
   }
 
-  const crsBangoTel = telemetryMap.get('crs-backbone-03');
   const crsMongkonaiTel = telemetryMap.get('crs-backbone-01');
-  const sfp5BangoLolan = crsMongkonaiTel?.interfaces.find((i) => /sfp5.*bango|sfp5.*lolan/i.test(i.name));
+  const isKotobangonCorridor = router.id === 'rb750-qairen' || /kotobangon|qairen/i.test(router.name);
 
-  const primaryUplinkOnBranch = tel.interfaces.find(
-    (i) => !i.disabled && (/^ether2-mongkonai$/i.test(i.name) || /^vlan3333-butik$/i.test(i.name)),
-  );
-
-  const isUpstreamBackboneCut =
-    (crsBangoTel !== undefined && !crsBangoTel.reachable) ||
-    (sfp5BangoLolan !== undefined && !sfp5BangoLolan.disabled && !sfp5BangoLolan.running) ||
-    (primaryUplinkOnBranch !== undefined && !primaryUplinkOnBranch.running);
+  let isUpstreamBackboneCut = false;
+  if (isKotobangonCorridor) {
+    const crsKotobangonTel = telemetryMap.get('crs-backbone-02');
+    const sfpKotobangon = crsMongkonaiTel?.interfaces.find((i) => /sfp.*kotobangon/i.test(i.name));
+    const primaryUplinkOnBranch = tel.interfaces.find((i) => !i.disabled && /^ether5-mongkonai$/i.test(i.name));
+    isUpstreamBackboneCut =
+      (crsKotobangonTel !== undefined && !crsKotobangonTel.reachable) ||
+      (sfpKotobangon !== undefined && !sfpKotobangon.disabled && !sfpKotobangon.running) ||
+      (primaryUplinkOnBranch !== undefined && !primaryUplinkOnBranch.running);
+  } else {
+    const crsBangoTel = telemetryMap.get('crs-backbone-03');
+    const sfp5BangoLolan = crsMongkonaiTel?.interfaces.find((i) => /sfp5.*bango|sfp5.*lolan/i.test(i.name));
+    const primaryUplinkOnBranch = tel.interfaces.find(
+      (i) => !i.disabled && (/^ether2-mongkonai$/i.test(i.name) || /^vlan3333-butik$/i.test(i.name)),
+    );
+    isUpstreamBackboneCut =
+      (crsBangoTel !== undefined && !crsBangoTel.reachable) ||
+      (sfp5BangoLolan !== undefined && !sfp5BangoLolan.disabled && !sfp5BangoLolan.running) ||
+      (primaryUplinkOnBranch !== undefined && !primaryUplinkOnBranch.running);
+  }
 
   const runningBackupIfaces = tel.interfaces.filter(
     (i) => !i.disabled && i.running && isStandbyOrTunnelInterface(i.name),
@@ -62,9 +74,10 @@ export function evaluateRouterFailoverState(params: {
     return { failoverActive: false };
   }
 
-  // Prefer the WAN data carrier (vlan777 / bridge-WAN-LOLAN / ether4-STR) for Mbps headline, fallback to CMK
+  // Prefer the WAN data carrier (vlan777 / bridge-WAN-LOLAN / ether1-STR / ether4-STR) for Mbps headline, fallback to CMK
   const wanCarrier =
-    runningBackupIfaces.find((i) => /vlan777|bridge-wan|ether4-str|wan-lolan/i.test(i.name)) ?? runningBackupIfaces[0];
+    runningBackupIfaces.find((i) => /vlan777|bridge-wan|ether1-str|ether4-str|ether5-str|wan-lolan/i.test(i.name)) ??
+    runningBackupIfaces[0];
   const backupIfName = wanCarrier?.name ?? 'CMK';
   const backupMbps = wanCarrier ? Number((wanCarrier.rxMbps + wanCarrier.txMbps).toFixed(1)) : 0;
   const vpnLabel = tel.connectedViaBackupVpn && tel.connectedHost ? tel.connectedHost : 'CMK';
@@ -98,6 +111,7 @@ export function correlateFailoverIncidentBatch(
   const hasUpstreamBackboneIncident = incidents.some(
     (inc) =>
       inc.routerId === 'crs-backbone-01' ||
+      inc.routerId === 'crs-backbone-02' ||
       inc.routerId === 'crs-backbone-03' ||
       inc.routerId === 'crs-backbone-04',
   );
@@ -113,8 +127,10 @@ export function correlateFailoverIncidentBatch(
     const lowerHead = inc.headline.toLowerCase();
     const isExpectedMongkonaiLinkNoise =
       lowerHead.includes('ether2-mongkonai') ||
+      lowerHead.includes('ether5-mongkonai') ||
       lowerHead.includes('vlan3333-butik') ||
       lowerHead.includes('vlan444-uro') ||
+      lowerHead.includes('vlan555-andika') ||
       lowerHead.includes('vlan666-esi') ||
       lowerHead.includes('vlan1111-pit') ||
       lowerHead.includes('vlan2222-dede');
