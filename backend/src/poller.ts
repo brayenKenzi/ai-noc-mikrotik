@@ -243,7 +243,7 @@ export async function pollRouterWithLogs(
     };
   }
 
-  const connOpts = {
+  const primaryConnOpts = {
     host: router.host,
     port: router.port,
     useTls: router.useTls,
@@ -272,9 +272,31 @@ export async function pollRouterWithLogs(
       commands.push(['/system/health/print'], bgpCommand, ['/log/print']);
     }
 
-    const outcomes = oneShotTest
-      ? await new RouterOsClient(connOpts).connectAndRunTolerant(commands)
-      : await sharedRouterOsPool.runTolerant(router.id, connOpts, commands);
+    let activeConnOpts = primaryConnOpts;
+    let activePoolKey = router.id;
+    let connectedViaBackupVpn = false;
+    let outcomes;
+    try {
+      outcomes = oneShotTest
+        ? await new RouterOsClient(primaryConnOpts).connectAndRunTolerant(commands)
+        : await sharedRouterOsPool.runTolerant(router.id, primaryConnOpts, commands);
+    } catch (primaryErr) {
+      const backupHost = router.backupHost?.trim() ?? '';
+      if (backupHost && backupHost !== router.host) {
+        activeConnOpts = {
+          ...primaryConnOpts,
+          host: backupHost,
+          timeoutMs: 6000,
+        };
+        activePoolKey = `${router.id}:vpn`;
+        connectedViaBackupVpn = true;
+        outcomes = oneShotTest
+          ? await new RouterOsClient(activeConnOpts).connectAndRunTolerant(commands)
+          : await sharedRouterOsPool.runTolerant(activePoolKey, activeConnOpts, commands);
+      } else {
+        throw primaryErr;
+      }
+    }
 
     const [resOut, ifaceOut, pppOut, hsActiveOut, hsHostOut, dhcpOut, healthOut, bgpOut, logOut] = outcomes;
 
@@ -338,7 +360,7 @@ export async function pollRouterWithLogs(
     const includeSfp = !oneShotTest && (!prevCache || tick % 10 === 1);
     if (includeSfp) {
       try {
-        sfpOptics = await pollRouterSfpOptics(sharedRouterOsPool, router, connOpts, rawInterfaces);
+        sfpOptics = await pollRouterSfpOptics(sharedRouterOsPool, router, activeConnOpts, rawInterfaces);
       } catch {
         // Keep previous cached SFP readings if monitor command fails transiently
       }
@@ -375,6 +397,8 @@ export async function pollRouterWithLogs(
         bgpPeersTotal,
         interfaces,
         sfpOptics,
+        connectedHost: activeConnOpts.host,
+        connectedViaBackupVpn,
         status: computeHealthStatus(true, cpuLoadPercent, memoryUsedPercent, temperatureC),
       },
       apiLogs,

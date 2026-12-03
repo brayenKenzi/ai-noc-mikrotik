@@ -235,9 +235,10 @@ export async function composeSpvExecutiveReport(params: {
     for (const a of branches) {
       const t = a.telemetry;
       const pMs = t?.ping?.avgMs !== null && t?.ping ? `${t.ping.avgMs} ms` : 'RTO';
+      const foTag = t?.failoverActive ? ' · [FAILOVER VPN AKTIF]' : '';
       lines.push(
         `• ${a.routerConfig.name} (${a.nama})`,
-        `  ${t?.reachable ? `${t.activePppoeCount} PPPoE · ${t.activeHotspotCount} HS · CPU ${t.cpuLoadPercent}% · Ping ${pMs}` : 'STATUS: OFFLINE'}`,
+        `  ${t?.reachable ? `${t.activePppoeCount} PPPoE · ${t.activeHotspotCount} HS · CPU ${t.cpuLoadPercent}% · Ping ${pMs}${foTag}` : 'STATUS: OFFLINE'}`,
       );
     }
   }
@@ -248,11 +249,12 @@ export async function composeSpvExecutiveReport(params: {
 
 export async function composeSpvVerifiedIncidentReport(params: {
   readonly incidents: readonly VerifiedIncidentItem[];
+  readonly failoverNotes?: readonly string[];
   readonly agents: readonly OfficeAgentView[];
   readonly topologyLinks: readonly LiveTopologyLink[];
   readonly patternContext?: FleetPatternSnapshot;
 }): Promise<string> {
-  const { incidents, topologyLinks, patternContext } = params;
+  const { incidents, failoverNotes = [], topologyLinks, patternContext } = params;
 
   // Deterministic root-cause correlation fallback
   const involvedNames = Array.from(new Set(incidents.map((i) => `${i.routerName} (${i.agentName})`)));
@@ -261,9 +263,11 @@ export async function composeSpvVerifiedIncidentReport(params: {
   );
 
   let conclusion =
-    incidents.length > 1
-      ? `Terdeteksi ${incidents.length} kejadian bersamaan pada ${involvedNames.join(', ')}. Kemungkinan kuat bersumber dari satu jalur distribusi/uplink yang sama${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}; silakan periksa titik hulu terlebih dahulu.`
-      : `Gangguan pada ${involvedNames[0] ?? 'perangkat'} sudah melewati pengecekan ulang otomatis dan bukan sekadar penurunan trafik jam sepi. Disarankan pemeriksaan jalur fisik/perangkat terkait.`;
+    failoverNotes.length > 0
+      ? `Terjadi gangguan pada jalur hulu (${involvedNames.join(', ')}), namun cabang distribusi tetap terpantau ONLINE melalui VPN CMK & WAN Backup Lolan (ether4-STR / vlan777-WAN-LOLAN). Layanan pelanggan tetap berjalan lewat failover sementara teknisi memperbaiki segmen FO backbone${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}.`
+      : incidents.length > 1
+        ? `Terdeteksi ${incidents.length} kejadian bersamaan pada ${involvedNames.join(', ')}. Kemungkinan kuat bersumber dari satu jalur distribusi/uplink yang sama${relatedCables[0] ? ` (${relatedCables[0].fromRouterName} -> ${relatedCables[0].toRouterName})` : ''}; silakan periksa titik hulu terlebih dahulu.`
+        : `Gangguan pada ${involvedNames[0] ?? 'perangkat'} sudah melewati pengecekan ulang otomatis dan bukan sekadar penurunan trafik jam sepi. Disarankan pemeriksaan jalur fisik/perangkat terkait.`;
 
   const aiText = await askGeminiShortConclusion(
     [
@@ -271,10 +275,16 @@ export async function composeSpvVerifiedIncidentReport(params: {
       'Simpulkan akar masalah (root cause) dari daftar insiden yang SUDAH TERVERIFIKASI tes ulang ini dalam 2 sampai 3 kalimat Bahasa Indonesia yang tegas, rapi, dan mudah dipahami.',
       'Gunakan NAMA ROUTER dan NAMA AGEN terbaru persis sesuai data.',
       'Hubungkan dengan fiberTopology jika ada beberapa router hilir terdampak bersamaan, dan beri saran tindakan paling tepat.',
+      ...(failoverNotes.length > 0
+        ? [
+            'PENTING: Jika failoverBranches berisi cabang yang tetap online, jelaskan dengan jelas bahwa pelanggan di cabang tersebut tetap terkaver lewat WAN Backup Lolan (ether4-STR / vlan777-WAN-LOLAN) & terpantau via VPN CMK sehingga tim lapangan cukup fokus menyambung kabel FO backbone yang putus.',
+          ]
+        : []),
       'DILARANG memakai tanda bintang (*), pagar (#), atau bullet.',
     ].join(' '),
     {
       verifiedIncidents: incidents,
+      failoverBranches: failoverNotes,
       fiberTopology: relatedCables.map((l) => ({
         from: `${l.fromRouterName} (${l.fromInterface})`,
         to: `${l.toRouterName} (${l.toInterface})`,
@@ -299,6 +309,13 @@ export async function composeSpvVerifiedIncidentReport(params: {
       `  Masalah : ${inc.headline}`,
       `  Tes     : ${inc.verificationNote}`,
     );
+  }
+
+  if (failoverNotes.length > 0) {
+    lines.push(``, `STATUS FAILOVER CABANG (TETAP ONLINE VIA VPN)`);
+    for (const note of failoverNotes) {
+      lines.push(`• ${note}`);
+    }
   }
 
   lines.push(``, `KESIMPULAN ANALISA SPV AI`, conclusion);

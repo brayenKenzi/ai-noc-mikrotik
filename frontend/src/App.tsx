@@ -877,6 +877,23 @@ export default function App() {
               Status Agen: <b>{openDesk.doing.label}</b>
             </p>
 
+            {openLiveAgent?.telemetry?.failoverActive && (
+              <div
+                style={{
+                  marginBottom: '10px',
+                  padding: '8px 12px',
+                  borderRadius: '10px',
+                  background: '#fef3c7',
+                  border: '1px solid #f59e0b',
+                  color: '#92400e',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                }}
+              >
+                🛡️ MODE FAILOVER AKTIF: {openLiveAgent.telemetry.failoverSummary}
+              </div>
+            )}
+
             {openLiveAgent?.telemetry && (
               <div className="noc-metrics-grid">
                 <div>
@@ -1805,6 +1822,7 @@ function RouterConfigPanel({
   const [ifPingTarget, setIfPingTarget] = useState(cfg.interfacePing?.target ?? '1.1.1.1');
   const [customPrompt, setCustomPrompt] = useState(cfg.customPrompt ?? '');
   const [host, setHost] = useState(cfg.host);
+  const [backupHost, setBackupHost] = useState(cfg.backupHost ?? '');
   const [port, setPort] = useState(String(cfg.port));
   const [useTls, setUseTls] = useState(cfg.useTls);
   const [rosVer, setRosVer] = useState<'v6' | 'v7'>(cfg.routerOsVersion);
@@ -1853,6 +1871,7 @@ function RouterConfigPanel({
       interfacePing: ifPingClean,
       customPrompt: customPrompt.trim(),
       host: host.trim(),
+      backupHost: backupHost.trim(),
       port: parsedPort,
       useTls,
       routerOsVersion: rosVer,
@@ -2016,6 +2035,14 @@ function RouterConfigPanel({
             <label>
               <span>IP / Host MikroTik</span>
               <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.88.x" />
+            </label>
+            <label>
+              <span>IP Backup VPN / Tunnel (Opsional)</span>
+              <input
+                value={backupHost}
+                onChange={(e) => setBackupHost(e.target.value)}
+                placeholder="Contoh: 10.61.1.7"
+              />
             </label>
             <label>
               <span>Port API (8728 Plain / 8729 SSL)</span>

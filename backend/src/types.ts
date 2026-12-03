@@ -86,6 +86,7 @@ export interface RouterDevice {
   readonly name: string;
   readonly deviceModel?: string;
   readonly host: string;
+  readonly backupHost?: string;
   readonly port: number;
   readonly useTls: boolean;
   readonly routerOsVersion: 'v6' | 'v7';
@@ -124,6 +125,7 @@ export interface RouterPublicConfig {
   readonly customPrompt: string;
   readonly deviceModel: string;
   readonly host: string;
+  readonly backupHost?: string;
   readonly port: number;
   readonly useTls: boolean;
   readonly routerOsVersion: 'v6' | 'v7';
@@ -145,6 +147,7 @@ export interface RouterUpdatePatch {
   readonly interfacePing?: InterfacePingConfig | null;
   readonly customPrompt?: string;
   readonly host?: string;
+  readonly backupHost?: string;
   readonly port?: number;
   readonly useTls?: boolean;
   readonly routerOsVersion?: 'v6' | 'v7';
@@ -158,6 +161,7 @@ export interface NewRouterInput {
   readonly name: string;
   readonly deviceModel?: string;
   readonly host: string;
+  readonly backupHost?: string;
   readonly port: number;
   readonly useTls: boolean;
   readonly routerOsVersion: 'v6' | 'v7';
@@ -296,6 +300,10 @@ export interface RouterTelemetry {
   readonly interfacePingResult?: PingMetric | null;
   readonly watchedLinks?: readonly WatchedLinkStatus[];
   readonly pppoeDrop?: PppoeDropStatus | null;
+  readonly connectedHost?: string;
+  readonly connectedViaBackupVpn?: boolean;
+  readonly failoverActive?: boolean;
+  readonly failoverSummary?: string;
   readonly status: RouterHealthStatus;
   readonly lastError?: string;
 }

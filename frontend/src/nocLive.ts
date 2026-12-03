@@ -110,6 +110,7 @@ export interface LiveRouterConfig {
   customPrompt?: string;
   deviceModel: string;
   host: string;
+  backupHost?: string;
   port: number;
   useTls: boolean;
   routerOsVersion: 'v6' | 'v7';
@@ -238,6 +239,10 @@ export interface LiveRouterTelemetry {
   interfacePingResult?: LivePingMetric | null;
   watchedLinks?: LiveWatchedLinkStatus[];
   pppoeDrop?: LivePppoeDropStatus | null;
+  connectedHost?: string;
+  connectedViaBackupVpn?: boolean;
+  failoverActive?: boolean;
+  failoverSummary?: string;
   status: 'healthy' | 'warning' | 'critical' | 'offline';
   lastError?: string;
 }
@@ -357,6 +362,7 @@ export interface RouterConfigPatch {
   interfacePing?: LiveInterfacePingConfig | null;
   customPrompt?: string;
   host?: string;
+  backupHost?: string;
   port?: number;
   useTls?: boolean;
   routerOsVersion?: 'v6' | 'v7';

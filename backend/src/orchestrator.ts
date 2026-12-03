@@ -24,6 +24,11 @@ import {
   sharedRouterOsPool,
 } from './poller.js';
 import { LinkWatchdogEngine, resolveRouterDutyProfile } from './linkWatchdog.js';
+import {
+  correlateFailoverIncidentBatch,
+  evaluateRouterFailoverState,
+  isExpectedMongkonaiLinkInFailover,
+} from './failoverCorrelator.js';
 import { PppoeMassDisconnectWatchdog } from './pppoeWatchdog.js';
 import { SfpOpticalWatchdog } from './sfpMonitor.js';
 import {
@@ -88,6 +93,7 @@ export function toPublicRouterConfig(router: RouterDevice): RouterPublicConfig {
     customPrompt: profile.customPrompt,
     deviceModel: router.deviceModel ?? (router.routerOsVersion === 'v7' ? 'MikroTik ROS v7' : 'MikroTik ROS v6'),
     host: router.host,
+    backupHost: router.backupHost ?? '',
     port: router.port,
     useTls: router.useTls,
     routerOsVersion: router.routerOsVersion,
@@ -636,6 +642,7 @@ export class NocOrchestrator {
       ...(patch.interfacePing !== undefined ? { interfacePing: patch.interfacePing } : {}),
       ...(patch.customPrompt !== undefined ? { customPrompt: patch.customPrompt } : {}),
       ...(patch.host !== undefined ? { host: patch.host } : {}),
+      ...(patch.backupHost !== undefined ? { backupHost: patch.backupHost.trim() || undefined } : {}),
       ...(patch.port !== undefined ? { port: patch.port } : {}),
       ...(patch.useTls !== undefined ? { useTls: patch.useTls } : {}),
       ...(patch.routerOsVersion !== undefined ? { routerOsVersion: patch.routerOsVersion } : {}),
@@ -649,6 +656,7 @@ export class NocOrchestrator {
     this.routers = nextRouters;
     const connChanged =
       patch.host !== undefined ||
+      patch.backupHost !== undefined ||
       patch.port !== undefined ||
       patch.useTls !== undefined ||
       patch.readUsername !== undefined ||
@@ -657,6 +665,7 @@ export class NocOrchestrator {
       patch.simulated !== undefined;
     if (connChanged) {
       sharedRouterOsPool.invalidate(routerId);
+      sharedRouterOsPool.invalidate(`${routerId}:vpn`);
     }
     if (patch.interfacePing !== undefined) {
       this.interfacePingMap.delete(routerId);
@@ -685,6 +694,7 @@ export class NocOrchestrator {
       ...existing,
       ...(override?.name !== undefined ? { name: override.name } : {}),
       ...(override?.host !== undefined ? { host: override.host } : {}),
+      ...(override?.backupHost !== undefined ? { backupHost: override.backupHost.trim() || undefined } : {}),
       ...(override?.port !== undefined ? { port: override.port } : {}),
       ...(override?.useTls !== undefined ? { useTls: override.useTls } : {}),
       ...(override?.routerOsVersion !== undefined ? { routerOsVersion: override.routerOsVersion } : {}),
@@ -846,7 +856,14 @@ export class NocOrchestrator {
 
     // Active Verification Re-Test (wait 2s, then run live ping + API re-check!)
     await new Promise((r) => setTimeout(r, 2000));
-    const pingTest = await runSinglePing(router.host, router.name, this.getPingThresholds(false));
+    let pingTest = await runSinglePing(router.host, router.name, this.getPingThresholds(false));
+    const backupHost = router.backupHost?.trim();
+    if (pingTest.status === 'down' && backupHost && backupHost !== router.host) {
+      const vpnPing = await runSinglePing(backupHost, `${router.name} (VPN)`, this.getPingThresholds(false));
+      if (vpnPing.status !== 'down') {
+        pingTest = vpnPing;
+      }
+    }
 
     // If this was only a traffic-drop candidate (link still UP), NEVER alert WA unless active ping ALSO degraded!
     if (candidate.isTrafficDropOnly) {
@@ -905,9 +922,11 @@ export class NocOrchestrator {
     this.pendingIncidentsMap.clear();
 
     const snapshot = this.buildSnapshot();
+    const { filteredIncidents, failoverNotes } = correlateFailoverIncidentBatch(batch, snapshot.agents);
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents);
     const reportText = await composeSpvVerifiedIncidentReport({
-      incidents: batch,
+      incidents: filteredIncidents,
+      failoverNotes,
       agents: snapshot.agents,
       topologyLinks: snapshot.topologyLinks,
       patternContext,
@@ -993,10 +1012,17 @@ export class NocOrchestrator {
 
       const [routerPings, extPings] = await Promise.all([
         Promise.all(
-          liveRouters.map(async (r) => ({
-            router: r,
-            metric: await runSinglePing(r.host, r.name, localThresholds),
-          })),
+          liveRouters.map(async (r) => {
+            let metric = await runSinglePing(r.host, r.name, localThresholds);
+            const backupHost = r.backupHost?.trim();
+            if (metric.status === 'down' && backupHost && backupHost !== r.host) {
+              const vpnMetric = await runSinglePing(backupHost, `${r.name} (VPN)`, localThresholds);
+              if (vpnMetric.status !== 'down') {
+                metric = vpnMetric;
+              }
+            }
+            return { router: r, metric };
+          }),
         ),
         Promise.all(
           this.externalPingTargets.map((target) =>
@@ -1011,8 +1037,15 @@ export class NocOrchestrator {
 
       for (const { router, metric } of routerPings) {
         this.pingMap.set(router.id, metric);
+        const routerPingKey = `ping:router:${router.id}`;
+        // Do NOT send standalone `LAPORAN PING TERPUTUS (RTO)` WA alerts for router `down`:
+        // `pollAllRouters` handles completely unreachable routers inside the 35s correlated incident bundler!
+        if (metric.status === 'down') {
+          this.pingOkStreakMap.set(routerPingKey, 0);
+          continue;
+        }
         await this.evaluatePingWhatsappAlert(
-          `ping:router:${router.id}`,
+          routerPingKey,
           router.id,
           router.name,
           router.agentName,
@@ -1049,6 +1082,15 @@ export class NocOrchestrator {
         for (const { router, cfg, metric } of ifPingResults) {
           if (!metric) continue;
           this.interfacePingMap.set(router.id, metric);
+          const foState = evaluateRouterFailoverState({
+            router,
+            tel: this.telemetryMap.get(router.id) ?? null,
+            allRouters: this.routers,
+            telemetryMap: this.telemetryMap,
+          });
+          if (foState.failoverActive && isExpectedMongkonaiLinkInFailover(cfg.interfaceName)) {
+            continue;
+          }
           const customTh: PingThresholds = {
             warnMs: cfg.warnMs ?? extThresholds.warnMs,
             critMs: cfg.critMs ?? extThresholds.critMs,
@@ -1502,8 +1544,21 @@ export class NocOrchestrator {
       const watchedLinks = this.linkWatchdog.getWatchedStatus(r.id);
       const pppoeDrop = this.pppoeWatchdog.getStatus(r.id);
       const sfpOptics = this.sfpOpticsMap.get(r.id) ?? baseTel?.sfpOptics;
-      const tel: RouterTelemetry | null = baseTel
+      const baseWithExtras: RouterTelemetry | null = baseTel
         ? { ...baseTel, ping, interfacePingResult, watchedLinks, pppoeDrop, ...(sfpOptics ? { sfpOptics } : {}) }
+        : null;
+      const foState = evaluateRouterFailoverState({
+        router: r,
+        tel: baseWithExtras,
+        allRouters: this.routers,
+        telemetryMap: this.telemetryMap,
+      });
+      const tel: RouterTelemetry | null = baseWithExtras
+        ? {
+            ...baseWithExtras,
+            failoverActive: foState.failoverActive,
+            ...(foState.failoverSummary ? { failoverSummary: foState.failoverSummary } : {}),
+          }
         : null;
       const duty = resolveRouterDutyProfile(r);
       const history = this.historyMap.get(r.id) ?? [];
@@ -1549,6 +1604,9 @@ export class NocOrchestrator {
         );
       }
       for (const wl of watchedLinks) {
+        if (foState.failoverActive && isExpectedMongkonaiLinkInFailover(wl.name)) {
+          continue;
+        }
         if (wl.state === 'down') {
           mendesak.push(`🔌 LINK ${wl.name} DOWN / PUTUS!`);
         } else if (wl.state === 'drop') {
@@ -1562,7 +1620,11 @@ export class NocOrchestrator {
           );
         }
       }
-      if (interfacePingResult && (interfacePingResult.status === 'critical' || interfacePingResult.status === 'down')) {
+      if (
+        interfacePingResult &&
+        !(foState.failoverActive && isExpectedMongkonaiLinkInFailover(interfacePingResult.label.split(' ')[0] ?? '')) &&
+        (interfacePingResult.status === 'critical' || interfacePingResult.status === 'down')
+      ) {
         mendesak.push(
           interfacePingResult.avgMs !== null
             ? `🚨 PING ${interfacePingResult.label}: ${interfacePingResult.avgMs}ms · Loss ${interfacePingResult.packetLossPercent}%`
@@ -1593,7 +1655,15 @@ export class NocOrchestrator {
 
       const bridgeState = this.aiBridge?.getState(r.id);
       const modeTag = r.simulated ? 'SIM' : 'LIVE';
-      const badLink = watchedLinks.find((w) => w.state === 'down' || w.state === 'drop');
+      const badLink = watchedLinks.find(
+        (w) =>
+          (w.state === 'down' || w.state === 'drop') &&
+          !(foState.failoverActive && isExpectedMongkonaiLinkInFailover(w.name)),
+      );
+      const ifPingBad =
+        interfacePingResult &&
+        !(foState.failoverActive && isExpectedMongkonaiLinkInFailover(interfacePingResult.label.split(' ')[0] ?? '')) &&
+        (interfacePingResult.status === 'critical' || interfacePingResult.status === 'down');
       let activity: OfficeAgentView['activity'] = 'kerja';
       let activityLabel = `${modeTag} · ${r.routerOsVersion}`;
       if (radiusTimeoutCount > 0) {
@@ -1602,7 +1672,7 @@ export class NocOrchestrator {
       } else if (badLink) {
         activity = 'laporan';
         activityLabel = badLink.state === 'down' ? `🔌 ${badLink.name.slice(0, 12)} DN` : `📉 ${badLink.name.slice(0, 10)} -${badLink.dropPercent}%`;
-      } else if (interfacePingResult && (interfacePingResult.status === 'critical' || interfacePingResult.status === 'down')) {
+      } else if (ifPingBad && interfacePingResult) {
         activity = 'laporan';
         activityLabel = interfacePingResult.avgMs !== null ? `🚨 VLAN ${interfacePingResult.avgMs}ms` : `❌ VLAN RTO`;
       } else if (ping && (ping.status === 'critical' || ping.status === 'down')) {
@@ -1614,6 +1684,9 @@ export class NocOrchestrator {
       } else if (tel?.status === 'offline') {
         activity = 'kerja';
         activityLabel = `⚠ OFFLINE`;
+      } else if (foState.failoverActive && tel) {
+        activity = 'kerja';
+        activityLabel = `🛡️ VPN FAILOVER`;
       } else if (tel) {
         activity = 'kerja';
         const ifPingChip =
@@ -1631,15 +1704,17 @@ export class NocOrchestrator {
           ? `${badLink.state === 'down' ? '🔌 LINK DOWN' : '📉 DROP TRAFIK'}: ${badLink.name} (${badLink.totalMbps} Mbps)`
           : pending[0]
             ? `Menunggu Approval: ${pending[0].incidentSummary}`
-            : tel
-              ? `[${modeTag}] ${duty.dutyLabel} · CPU ${tel.cpuLoadPercent}%${
-                  interfacePingResult?.avgMs !== null && interfacePingResult
-                    ? ` · ${interfacePingResult.label}: ${interfacePingResult.avgMs}ms`
-                    : tel.activePppoeCount > 0 || tel.activeHotspotCount > 0
-                      ? ` · PPPoE ${tel.activePppoeCount} · HS ${tel.activeHotspotCount}`
-                      : ''
-                }`
-              : `Menghubungi ${r.name} (${r.host})…`;
+            : foState.failoverActive && foState.failoverSummary
+              ? `[FAILOVER VPN] ${foState.failoverSummary}`
+              : tel
+                ? `[${modeTag}] ${duty.dutyLabel} · CPU ${tel.cpuLoadPercent}%${
+                    interfacePingResult?.avgMs !== null && interfacePingResult
+                      ? ` · ${interfacePingResult.label}: ${interfacePingResult.avgMs}ms`
+                      : tel.activePppoeCount > 0 || tel.activeHotspotCount > 0
+                        ? ` · PPPoE ${tel.activePppoeCount} · HS ${tel.activeHotspotCount}`
+                        : ''
+                  }`
+                : `Menghubungi ${r.name} (${r.host})…`;
 
       const angka = [
         { label: `CPU ${r.name}`, nilai: tel ? `${tel.cpuLoadPercent}%` : '-' },

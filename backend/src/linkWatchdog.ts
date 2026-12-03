@@ -23,6 +23,20 @@ interface LinkTrackState {
 }
 
 /**
+ * Standby backup WAN / VPN tunnel interfaces intentionally stay near ~0 Mbps during normal hours
+ * and drop back to ~0 Mbps after primary FO recovers, so they must NEVER trigger traffic-drop alerts.
+ * Only physical/tunnel DOWN (!running) should raise an early-warning standby alert.
+ */
+export function isStandbyOrTunnelInterface(name: string): boolean {
+  const clean = name.trim();
+  return (
+    /^cmk$/i.test(clean) ||
+    /^(l2tp|vpn|ovpn|sstp|pptp|wg|wireguard|eoip|vlan777|bridge-wan|ether4-str|ether5-str)/i.test(clean) ||
+    /(wan-lolan|vlan777|<l2tp-)/i.test(clean)
+  );
+}
+
+/**
  * Default smart role profile & duty label per router when not explicitly overridden in GUI.
  */
 export function resolveRouterDutyProfile(router: RouterDevice): {
@@ -196,11 +210,13 @@ export class LinkWatchdogEngine {
           dropPercent = Math.round(((st.baselineMbps - totalMbps) / st.baselineMbps) * 100);
         }
 
-        // Suppress false nighttime/off-peak or normal subscriber-usage dips!
+        // Suppress false nighttime/off-peak, standby/backup tunnel returns, or normal subscriber-usage dips!
+        const isStandby = isStandbyOrTunnelInterface(ifc.name);
         const quietNight = isOffPeakQuietHour(now);
         const normalByLearner = isNormalHourlyTraffic ? isNormalHourlyTraffic(ifc.name, totalMbps) : false;
 
         const belowMinFloor =
+          !isStandby &&
           !quietNight &&
           !normalByLearner &&
           explicitWatch &&
@@ -211,6 +227,7 @@ export class LinkWatchdogEngine {
 
         // Only flag 'drop' on near-dead / frozen traffic collapse during active hours (never normal night dips!)
         const severeCollapse =
+          !isStandby &&
           !quietNight &&
           !normalByLearner &&
           baselineReady &&

@@ -179,6 +179,12 @@ const RouterUpdateSchema = z.object({
     .max(255)
     .regex(/^[a-zA-Z0-9._:-]+$/, 'Alamat host/IP tidak valid')
     .optional(),
+  backupHost: z
+    .string()
+    .trim()
+    .max(128)
+    .regex(/^[a-zA-Z0-9._:-]*$/, 'IP Backup VPN tidak valid')
+    .optional(),
   port: z.number().int().min(1).max(65535).optional(),
   useTls: z.boolean().optional(),
   routerOsVersion: z.enum(['v6', 'v7']).optional(),
