@@ -432,9 +432,27 @@ export async function pollRouterWithLogs(
   }
 }
 
+export function buildInterfacePingCommand(
+  interfaceName: string,
+  target: string,
+): { readonly words: readonly string[]; readonly label: string } {
+  const cleanIf = interfaceName.trim();
+  const cleanTarget = target.trim();
+  if (/^(auto|default|wan)$/i.test(cleanIf)) {
+    return {
+      words: ['/ping', `=address=${cleanTarget}`, '=count=4'],
+      label: `Internet → ${cleanTarget}`,
+    };
+  }
+  return {
+    words: ['/ping', `=address=${cleanTarget}`, `=interface=${cleanIf}`, '=count=4'],
+    label: `${cleanIf} → ${cleanTarget}`,
+  };
+}
+
 /**
  * Executes an ICMP ping FROM INSIDE the MikroTik router out through a specific interface
- * (e.g., CORE MONGKONAI `/ping address=1.1.1.1 interface=vlan2000-CMK count=4`)
+ * (or the active default WAN route when `interfaceName` is `"auto"` / `"default"` / `"wan"`)
  * using the existing persistent 1x-login session pool (zero repeated logins!).
  */
 export async function pollRouterInterfacePing(
@@ -456,40 +474,44 @@ export async function pollRouterInterfacePing(
     (resolvedSecret !== undefined && resolvedSecret !== '' ? resolvedSecret : process.env[router.readSecretEnv]) ?? '';
   if (!secret) return null;
 
-  const connOpts = {
-    host: router.host,
-    port: router.port,
-    useTls: router.useTls,
-    username: router.readUsername,
-    secret,
-    timeoutMs: 9000,
-  };
-
-  const label = `${cfg.interfaceName} → ${cfg.target}`;
+  const { words, label } = buildInterfacePingCommand(cfg.interfaceName, cfg.target);
   const effectiveThresholds: PingThresholds = {
     warnMs: cfg.warnMs ?? thresholds.warnMs,
     critMs: cfg.critMs ?? thresholds.critMs,
     lossCritPct: thresholds.lossCritPct,
   };
 
+  const runViaHost = async (poolKey: string, host: string) =>
+    sharedRouterOsPool.runTolerant(
+      poolKey,
+      {
+        host,
+        port: router.port,
+        useTls: router.useTls,
+        username: router.readUsername,
+        secret,
+        timeoutMs: 9000,
+      },
+      [words],
+    );
+
+  let outcome;
   try {
-    const [outcome] = await sharedRouterOsPool.runTolerant(router.id, connOpts, [
-      ['/ping', `=address=${cfg.target.trim()}`, `=interface=${cfg.interfaceName.trim()}`, '=count=4'],
-    ]);
-    if (!outcome || !outcome.ok) {
-      return {
-        target: cfg.target,
-        label,
-        minMs: null,
-        avgMs: null,
-        maxMs: null,
-        packetLossPercent: 100,
-        status: 'down',
-        updatedAt: new Date().toISOString(),
-      };
-    }
-    return parseRouterOsPingRows(outcome.rows, cfg.target, label, effectiveThresholds);
+    [outcome] = await runViaHost(router.id, router.host);
   } catch {
+    outcome = undefined;
+  }
+
+  const backupHost = router.backupHost?.trim();
+  if ((!outcome || !outcome.ok) && backupHost && backupHost !== router.host) {
+    try {
+      [outcome] = await runViaHost(`${router.id}:backup`, backupHost);
+    } catch {
+      outcome = undefined;
+    }
+  }
+
+  if (!outcome || !outcome.ok) {
     return {
       target: cfg.target,
       label,
@@ -501,6 +523,8 @@ export async function pollRouterInterfacePing(
       updatedAt: new Date().toISOString(),
     };
   }
+
+  return parseRouterOsPingRows(outcome.rows, cfg.target, label, effectiveThresholds);
 }
 
 function generateSimulatedTelemetry(router: RouterDevice): RouterTelemetry {

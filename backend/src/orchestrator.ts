@@ -1794,8 +1794,12 @@ export class NocOrchestrator {
         activity = 'laporan';
         activityLabel = badLink.state === 'down' ? `🔌 ${badLink.name.slice(0, 12)} DN` : `📉 ${badLink.name.slice(0, 10)} -${badLink.dropPercent}%`;
       } else if (ifPingBad && interfacePingResult) {
+        const prefix = interfacePingResult.label.startsWith('Internet') ? 'INET' : 'VLAN';
         activity = 'laporan';
-        activityLabel = interfacePingResult.avgMs !== null ? `🚨 VLAN ${interfacePingResult.avgMs}ms` : `❌ VLAN RTO`;
+        activityLabel =
+          interfacePingResult.avgMs !== null
+            ? `🚨 ${prefix} ${interfacePingResult.avgMs}ms`
+            : `❌ ${prefix} RTO`;
       } else if (ping && (ping.status === 'critical' || ping.status === 'down')) {
         activity = 'laporan';
         activityLabel = ping.avgMs !== null ? `🐢 ${ping.avgMs}ms` : `❌ RTO`;
@@ -1810,9 +1814,10 @@ export class NocOrchestrator {
         activityLabel = `🛡️ VPN FAILOVER`;
       } else if (tel) {
         activity = 'kerja';
+        const chipPrefix = interfacePingResult?.label.startsWith('Internet') ? 'INET' : 'V';
         const ifPingChip =
           interfacePingResult && interfacePingResult.avgMs !== null
-            ? ` · V:${interfacePingResult.avgMs}ms`
+            ? ` · ${chipPrefix}:${interfacePingResult.avgMs}ms`
             : ping && ping.avgMs !== null
               ? ` · ${ping.avgMs}ms`
               : '';

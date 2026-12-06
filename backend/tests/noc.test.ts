@@ -57,6 +57,7 @@ import {
   sortInterfaces,
   isDynamicSubscriberInterface,
   parseRouterApiLogs,
+  buildInterfacePingCommand,
 } from '../src/poller.js';
 import { NocOrchestrator } from '../src/orchestrator.js';
 import { SecretVault } from '../src/secretVault.js';
@@ -1186,5 +1187,15 @@ describe('Human-in-the-Loop Approval Store & Deterministic Agent Diagnosis', () 
     ]);
     assert.equal(parsedHs.length, 1);
     assert.equal(parsedHs[0]?.severity, 'warning');
+  });
+
+  it('builds /ping command without =interface= for auto WAN mode and with =interface= for explicit VLAN mode', () => {
+    const autoCmd = buildInterfacePingCommand('auto', '1.1.1.1');
+    assert.deepEqual(autoCmd.words, ['/ping', '=address=1.1.1.1', '=count=4']);
+    assert.equal(autoCmd.label, 'Internet → 1.1.1.1');
+
+    const vlanCmd = buildInterfacePingCommand('vlan2000-CMK', '1.1.1.1');
+    assert.deepEqual(vlanCmd.words, ['/ping', '=address=1.1.1.1', '=interface=vlan2000-CMK', '=count=4']);
+    assert.equal(vlanCmd.label, 'vlan2000-CMK → 1.1.1.1');
   });
 });

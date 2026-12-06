@@ -236,10 +236,15 @@ export async function composeSpvExecutiveReport(params: {
     for (const a of branches) {
       const t = a.telemetry;
       const pMs = t?.ping?.avgMs !== null && t?.ping ? `${t.ping.avgMs} ms` : 'RTO';
+      const inetPing = t?.interfacePingResult
+        ? ` · ${t.interfacePingResult.label.startsWith('Internet') ? 'Internet' : t.interfacePingResult.label} ${
+            t.interfacePingResult.avgMs !== null ? `${t.interfacePingResult.avgMs} ms` : 'RTO'
+          }`
+        : '';
       const foTag = t?.failoverActive ? ' · [FAILOVER VPN AKTIF]' : '';
       lines.push(
         `• ${a.routerConfig.name} (${a.nama})`,
-        `  ${t?.reachable ? `${t.activePppoeCount} PPPoE · ${t.activeHotspotCount} HS · CPU ${t.cpuLoadPercent}% · Ping ${pMs}${foTag}` : 'STATUS: OFFLINE'}`,
+        `  ${t?.reachable ? `${t.activePppoeCount} PPPoE · ${t.activeHotspotCount} HS · CPU ${t.cpuLoadPercent}% · Ping ${pMs}${inetPing}${foTag}` : 'STATUS: OFFLINE'}`,
       );
     }
   }
