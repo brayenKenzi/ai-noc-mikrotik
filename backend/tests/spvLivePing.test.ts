@@ -50,6 +50,20 @@ describe('SPV On-Demand Live Ping Tool', () => {
     assert.equal(detikCcr.target, 'detik.com');
     assert.deepEqual(detikCcr.routers.map((r) => r.id), ['ccr-momonet-pusat']);
 
+    // Handles real WhatsApp phrasings ("periksa koneksi ...", "/cek koneksi ... dinkotobangon")
+    const periksaKtg = detectLivePingIntent('periksa koneksi tiktok di kotobangon', liveFleet);
+    assert.ok(periksaKtg);
+    assert.equal(periksaKtg.target, 'tiktok.com');
+    assert.deepEqual(periksaKtg.routers.map((r) => r.id), ['rb750-qairen']);
+
+    const slashTypoKtg = detectLivePingIntent('/cek koneksi tiktok dinkotobangon', liveFleet);
+    assert.ok(slashTypoKtg);
+    assert.equal(slashTypoKtg.target, 'tiktok.com');
+    assert.deepEqual(slashTypoKtg.routers.map((r) => r.id), ['rb750-qairen']);
+
+    // Customer lookup `/cek <username>` must NOT trigger live ping tool
+    assert.equal(detectLivePingIntent('/cek budi_01', liveFleet), null);
+
     const allSites = detectLivePingIntent('ping 8.8.8.8 dari semua site', liveFleet);
     assert.ok(allSites);
     assert.equal(allSites.target, '8.8.8.8');

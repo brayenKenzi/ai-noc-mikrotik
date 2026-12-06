@@ -360,7 +360,26 @@ export class NocOrchestrator {
       return result;
     }
 
-    // 2. Instant live customer lookup (/cek <user/ip/mac> -> combines MikroTik PPPoE/Hotspot + ADT NMS OLT/Modem!)
+    // 2. On-demand Live Ping Tool ("cek koneksi ke fb di lolan" / "/cek koneksi tiktok di kotobangon")
+    const livePingIntent = detectLivePingIntent(question, this.routers, focusRouterId);
+    if (livePingIntent) {
+      const extThresholds = this.getPingThresholds(true);
+      const pingResults = await Promise.all(
+        livePingIntent.routers.map((r) => runLiveRouterPing(r, livePingIntent.target, this.resolveReadSecret(r), extThresholds, 4)),
+      );
+      const reply = formatLivePingReply(livePingIntent, pingResults);
+      const result = { reply, source: 'SPV NOC · Live Ping Tool' };
+      if (this.aiBridge) {
+        await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
+      }
+      if (this.aiMemoryStore) {
+        await this.aiMemoryStore.recordConversation(userSource, question, result.reply, result.source);
+      }
+      this.broadcast();
+      return result;
+    }
+
+    // 2b. Instant live customer lookup (/cek <user/ip/mac> -> combines MikroTik PPPoE/Hotspot + ADT NMS OLT/Modem!)
     const customerQuery = extractCustomerLookupQuery(question);
     if (customerQuery) {
       const [lookup, nmsLookup] = await Promise.all([
@@ -376,25 +395,6 @@ export class NocOrchestrator {
         reply,
         source: nmsLookup && nmsLookup.items.length > 0 ? 'SPV NOC · MikroTik + ADT NMS OLT' : 'SPV NOC · Live Customer Scanner',
       };
-      if (this.aiBridge) {
-        await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
-      }
-      if (this.aiMemoryStore) {
-        await this.aiMemoryStore.recordConversation(userSource, question, result.reply, result.source);
-      }
-      this.broadcast();
-      return result;
-    }
-
-    // 2b. On-demand Live Ping Tool ("cek koneksi ke fb di lolan" -> executes /ping directly inside router!)
-    const livePingIntent = detectLivePingIntent(question, this.routers, focusRouterId);
-    if (livePingIntent) {
-      const extThresholds = this.getPingThresholds(true);
-      const pingResults = await Promise.all(
-        livePingIntent.routers.map((r) => runLiveRouterPing(r, livePingIntent.target, this.resolveReadSecret(r), extThresholds, 4)),
-      );
-      const reply = formatLivePingReply(livePingIntent, pingResults);
-      const result = { reply, source: 'SPV NOC · Live Ping Tool' };
       if (this.aiBridge) {
         await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
       }

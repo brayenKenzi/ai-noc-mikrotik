@@ -82,23 +82,23 @@ function resolveTargetRouters(
     }
 
     const isCrs = r.deviceModel?.toLowerCase().includes('crs') || rName.startsWith('crs');
-    if (wantsCrs !== isCrs && (/\b(lolan|bango|bangomolunow|kotobangon|ktg|qairen|mongkonai)\b/i.test(q))) {
+    if (wantsCrs !== isCrs && /lolan\b|bango\b|bangomolunow\b|kotobangon\b|\bktg\b|qairen\b|mongkonai\b/i.test(q)) {
       continue;
     }
 
-    if (/\blolan\b/i.test(q) && (rName.includes('lolan') || rId.includes('lolan'))) {
+    if (/lolan\b/i.test(q) && (rName.includes('lolan') || rId.includes('lolan'))) {
       specificMatches.push(r);
-    } else if (/\b(?:bango|bangomolunow)\b/i.test(q) && (rName.includes('bango') || rId.includes('bango'))) {
+    } else if (/(?:bango|bangomolunow)\b/i.test(q) && (rName.includes('bango') || rId.includes('bango'))) {
       specificMatches.push(r);
-    } else if (/\b(?:kotobangon|ktg|qairen)\b/i.test(q) && (rName.includes('kotobangon') || rName.includes('qairen') || rId.includes('qairen'))) {
+    } else if (/(?:kotobangon|\bktg|qairen)\b/i.test(q) && (rName.includes('kotobangon') || rName.includes('qairen') || rId.includes('qairen'))) {
       specificMatches.push(r);
     } else if (/\b(?:ccr|momonet|pusat)\b/i.test(q) && r.role === 'bras') {
       specificMatches.push(r);
     } else if (/\bcore\b/i.test(q) && r.id === 'core-mongkonai') {
       specificMatches.push(r);
-    } else if (/\bmongkonai\b/i.test(q) && wantsCrs && r.id === 'crs-backbone-01') {
+    } else if (/mongkonai\b/i.test(q) && wantsCrs && r.id === 'crs-backbone-01') {
       specificMatches.push(r);
-    } else if (/\bmongkonai\b/i.test(q) && !wantsCrs && r.id === 'core-mongkonai') {
+    } else if (/mongkonai\b/i.test(q) && !wantsCrs && r.id === 'core-mongkonai') {
       specificMatches.push(r);
     }
   }
@@ -131,9 +131,10 @@ export function detectLivePingIntent(
   if (/semua\s+router\s+live|apakah\s+ada\s+yang\s+membengkak/i.test(question)) {
     return null;
   }
-  const hasAction = /\b(?:ping|cek\s+koneksi|tes\s+koneksi|test\s+koneksi|latensi|latency|cek\s+akses|cek\s+jalur)\b/i.test(
-    question,
-  );
+  const hasAction =
+    /\b(?:ping|latensi|latency)\b/i.test(question) ||
+    /\b(?:cek|periksa|tes|test|uji|check|coba|gimana|bagaimana)\s+(?:koneksi|akses|jalur|ke\b)/i.test(question) ||
+    /\b(?:koneksi|akses|jalur)\s+.*\b(?:lancar|tembus|lemot|normal|down|putus)\b/i.test(question);
   if (!hasAction) return null;
 
   const dest = resolveDestinationAlias(question);
