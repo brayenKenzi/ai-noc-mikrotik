@@ -38,9 +38,11 @@ import {
 } from './customerLookup.js';
 import type { RscBackupManager } from './rscBackupManager.js';
 import type { TrafficPatternLearner } from './trafficPatternLearner.js';
+import type { SpvLearningEngine } from './spvLearningEngine.js';
 import { detectNmsChatIntent, type NmsToolSuite } from './nmsTools.js';
 import {
   composeSpvExecutiveReport,
+  composeSpvProactiveInsightReport,
   composeSpvRecoveryReport,
   composeSpvVerifiedIncidentReport,
   type VerifiedIncidentItem,
@@ -147,7 +149,9 @@ export class NocOrchestrator {
   private readonly aiMemoryStore?: AiMemoryStore;
   private readonly rscBackupManager?: RscBackupManager;
   private readonly trafficPatternLearner?: TrafficPatternLearner;
+  private readonly spvLearningEngine?: SpvLearningEngine;
   private readonly nmsTools?: NmsToolSuite;
+  private readonly bootedAtMs = Date.now();
   private readonly pendingIncidentsMap = new Map<string, VerifiedIncidentItem>();
   private readonly pendingRecoveriesMap = new Map<
     string,
@@ -164,6 +168,7 @@ export class NocOrchestrator {
   private pollTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
   private dailyReportTimer: NodeJS.Timeout | null = null;
+  private proactiveInsightTimer: NodeJS.Timeout | null = null;
   private rscInitTimer: NodeJS.Timeout | null = null;
   private polling = false;
   private pinging = false;
@@ -183,6 +188,7 @@ export class NocOrchestrator {
     readonly aiMemoryStore?: AiMemoryStore;
     readonly rscBackupManager?: RscBackupManager;
     readonly trafficPatternLearner?: TrafficPatternLearner;
+    readonly spvLearningEngine?: SpvLearningEngine;
     readonly nmsTools?: NmsToolSuite;
     readonly externalPingTargets?: readonly string[];
   }) {
@@ -198,6 +204,7 @@ export class NocOrchestrator {
     this.aiMemoryStore = options.aiMemoryStore;
     this.rscBackupManager = options.rscBackupManager;
     this.trafficPatternLearner = options.trafficPatternLearner;
+    this.spvLearningEngine = options.spvLearningEngine;
     this.nmsTools = options.nmsTools;
     this.externalPingTargets =
       options.externalPingTargets && options.externalPingTargets.length > 0
@@ -381,6 +388,7 @@ export class NocOrchestrator {
     const pending = this.approvalStore.getAll().filter((a) => a.status === 'PENDING');
     const memoryContext = this.aiMemoryStore?.retrieveRelevantContext(question);
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents);
+    const learnedInsights = this.spvLearningEngine?.buildChatKnowledgeContext();
     const nmsSummary = this.nmsTools?.isConfigured
       ? await this.nmsTools
           .cekGangguanJaringan()
@@ -395,6 +403,7 @@ export class NocOrchestrator {
       topologyLinks: snapshot.topologyLinks,
       memoryContext,
       patternContext,
+      learnedInsights,
       nmsSummary,
       question,
       focusRouterId,
@@ -742,6 +751,11 @@ export class NocOrchestrator {
       }
     }, 60_000);
 
+    // Check every 15m for confirmed long-term proactive insights (strict anti-spam WA budget)
+    this.proactiveInsightTimer = setInterval(() => {
+      void this.runProactiveInsightSweep();
+    }, 15 * 60_000);
+
     // Seed initial MikroTik .rsc folder 15s after startup if no backup exists yet
     if (this.rscBackupManager && this.rscBackupManager.getSummary().entries.length === 0) {
       this.rscInitTimer = setTimeout(() => {
@@ -763,6 +777,10 @@ export class NocOrchestrator {
       clearInterval(this.dailyReportTimer);
       this.dailyReportTimer = null;
     }
+    if (this.proactiveInsightTimer) {
+      clearInterval(this.proactiveInsightTimer);
+      this.proactiveInsightTimer = null;
+    }
     if (this.rscInitTimer) {
       clearTimeout(this.rscInitTimer);
       this.rscInitTimer = null;
@@ -776,6 +794,7 @@ export class NocOrchestrator {
       this.recoveryBatchTimer = null;
     }
     void this.trafficPatternLearner?.flush();
+    void this.spvLearningEngine?.flush();
     sharedRouterOsPool.closeAll();
     this.telegramBot.stop();
   }
@@ -831,6 +850,70 @@ export class NocOrchestrator {
       this.broadcast();
       return true;
     }
+    return false;
+  }
+
+  /**
+   * Checks whether SPV Learning Engine has confirmed multi-observation findings eligible
+   * under the 4-layer anti-spam WA budget and sends ONE bundled advisory digest.
+   */
+  async runProactiveInsightSweep(explicitNow?: Date): Promise<boolean> {
+    if (!this.spvLearningEngine) return false;
+    const now = explicitNow ?? new Date();
+    if (!explicitNow && now.getTime() - this.bootedAtMs < 10 * 60_000) {
+      return false;
+    }
+
+    const findings = this.spvLearningEngine.selectDispatchableFindings(now);
+    if (findings.length === 0) return false;
+
+    const snapshot = this.buildSnapshot();
+    const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents, now);
+    const reportText = await composeSpvProactiveInsightReport({
+      findings,
+      patternContext,
+      useAiConclusion: true,
+    });
+
+    const waEnabled = Boolean(this.fonnteNotifier?.getSettings().waEnabled && this.fonnteNotifier.isConfigured);
+    let sentWa = false;
+    if (waEnabled && this.fonnteNotifier) {
+      const target = this.fonnteNotifier.getSettings().waTarget.trim();
+      const res = await this.fonnteNotifier.sendRaw(target, reportText);
+      sentWa = res.ok;
+      if (sentWa) {
+        void this.telegramBot.sendPlainAlert(reportText);
+      }
+    }
+
+    if (sentWa || !waEnabled) {
+      await this.spvLearningEngine.markDispatched(
+        findings.map((f) => f.key),
+        now,
+      );
+      for (const f of findings) {
+        const mappedCategory =
+          f.category === 'sfp' ? 'sfp' : f.category === 'ping' ? 'ping' : f.category === 'link' ? 'link' : 'resource';
+        this.recordSpvReport({
+          routerId: f.routerId,
+          routerName: f.routerName,
+          agentName: f.agentName,
+          severity: 'warning',
+          category: mappedCategory,
+          message: `${f.title} — ${f.recommendation}`,
+          sentToWa: sentWa,
+        });
+      }
+      if (this.aiMemoryStore && findings[0]) {
+        const top = findings[0];
+        await this.aiMemoryStore
+          .addFact(`${top.routerName}: ${top.title}. ${top.recommendation}`, 'SPV AI Learning', 'Temuan Proaktif AI')
+          .catch(() => {});
+      }
+      this.broadcast();
+      return true;
+    }
+
     return false;
   }
 
@@ -1395,6 +1478,7 @@ export class NocOrchestrator {
         }
       }
       await this.trafficPatternLearner?.observeFleet(currentRouters, this.telemetryMap);
+      await this.spvLearningEngine?.observeFleet(currentRouters, this.telemetryMap, this.logsMap);
       this.broadcast();
     } finally {
       this.polling = false;

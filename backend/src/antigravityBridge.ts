@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isRadiusTimeoutMessage, parseHotspotFailedLogin, parseRadiusTimeoutUser } from './syslogReceiver.js';
 import { detectTeachingFact, type StoredMemoryTurn } from './aiMemoryStore.js';
+import type { SpvLearnedKnowledgeContext } from './spvLearningEngine.js';
 import type {
   AiBridgeState,
   AiChatMessage,
@@ -527,6 +528,7 @@ export async function generateSpvFleetAnswer(options: {
   readonly topologyLinks?: readonly LiveTopologyLink[];
   readonly memoryContext?: SpvMemoryRetrieval;
   readonly patternContext?: FleetPatternSnapshot;
+  readonly learnedInsights?: SpvLearnedKnowledgeContext;
   readonly nmsSummary?: NmsNetworkHealthSummary | null;
   readonly question: string;
   readonly focusRouterId?: string;
@@ -539,6 +541,7 @@ export async function generateSpvFleetAnswer(options: {
     topologyLinks = [],
     memoryContext,
     patternContext,
+    learnedInsights,
     nmsSummary,
     question,
     focusRouterId,
@@ -565,6 +568,7 @@ export async function generateSpvFleetAnswer(options: {
     },
     externalInternetPings: externalPings,
     bandwidthUsagePatterns: patternContext ?? null,
+    autonomousLearnedKnowledge: learnedInsights ?? null,
     adtMonitoringOltNms: nmsSummary
       ? {
           oltsReachable: `${nmsSummary.oltsReachable}/${nmsSummary.oltsTotal}`,
@@ -669,7 +673,7 @@ export async function generateSpvFleetAnswer(options: {
     `2. Bedakan jelas antara PPPoE Aktif, Mass-Disconnect PPPoE (OLT/FO putus), Hotspot Aktif, Host Hotspot, DHCP Lease, dan Gagal Login Hotspot.`,
     `3. Gunakan fiberTopologyMap untuk menjelaskan rute kabel FO antar perangkat (dari port mana ke router mana & status live Mbps-nya).`,
     `4. Gunakan longTermMemory (learnedFactsFromAdmin dan relevantPastChats) agar kamu mengingat semua pelajaran, SOP, dan diskusi lama dengan admin. Jika justTaughtNewFact terisi, konfirmasi bahwa ilmu/info baru itu sudah tersimpan permanen di memori SPV NOC.`,
-    `5. Gunakan bandwidthUsagePatterns untuk memahami pola pemakaian bandwidth per jam (bedakan jelas antara penurunan trafik wajar saat jam istirahat malam dengan gangguan nyata).`,
+    `5. Gunakan bandwidthUsagePatterns & autonomousLearnedKnowledge untuk memahami pola pemakaian bandwidth, baseline CPU/RAM/Ping per jam, pergeseran redaman SFP (dB drift), dan temuan proaktif jangka panjang.`,
     `6. Selalu sebutkan NAMA ROUTER dan NAMA AGEN penjaga terbarunya persis sesuai field routerName dan agentOperator di JSON.`,
     `7. Susun jawaban secara SANGAT RAPI, terstruktur per bagian dengan garis pemisah bersih bila perlu, enak dilihat di layar HP, dan tutup laporan dengan bagian KESIMPULAN ANALISA SPV AI.`,
     `8. JANGAN PERNAH mengarang angka di luar JSON.`,
@@ -717,7 +721,16 @@ export async function generateSpvFleetAnswer(options: {
 
   return {
     reply: sanitizePlainAiText(
-      buildDeterministicSpvReply(agents, externalPings, reports, question, focusRouterId, topologyLinks, memoryContext),
+      buildDeterministicSpvReply(
+        agents,
+        externalPings,
+        reports,
+        question,
+        focusRouterId,
+        topologyLinks,
+        memoryContext,
+        learnedInsights,
+      ),
     ),
     source: 'SPV NOC · Local Fleet Engine',
   };
@@ -731,6 +744,7 @@ export function buildDeterministicSpvReply(
   focusRouterId?: string,
   topologyLinks: readonly LiveTopologyLink[] = [],
   memoryContext?: SpvMemoryRetrieval,
+  learnedInsights?: SpvLearnedKnowledgeContext,
 ): string {
   const q = question.toLowerCase();
   const liveAgents = agents.filter((a) => !a.routerConfig.simulated);
@@ -915,6 +929,44 @@ export function buildDeterministicSpvReply(
       lines.push(`• [${rep.category.toUpperCase()}] ${rep.routerName}: ${rep.message}${rep.sentToWa ? ' (✅ WA)' : ''}`);
     }
     return lines.join('\n');
+  }
+
+  if (!wantsFullFleet && /(temuan|proaktif|pelajari|kebiasaan|baseline|trend)/i.test(q) && learnedInsights) {
+    const lines = [
+      `💡 PENGETAHUAN & TEMUAN PROAKTIF SPV AI:`,
+      `• Router dipelajari: ${learnedInsights.learnedRoutersCount} perangkat · Kuota WA Proaktif hari ini: ${learnedInsights.waBudget.sentToday}/${learnedInsights.waBudget.maxPerDay}${learnedInsights.waBudget.quietHours ? ' (Jam Tenang 23:00-07:00 aktif)' : ''}`,
+    ];
+    if (learnedInsights.activeProactiveFindings.length > 0) {
+      lines.push(
+        ``,
+        `TEMUAN KONSISTEN AKTIF (${learnedInsights.activeProactiveFindings.length}):`,
+        ...learnedInsights.activeProactiveFindings.map(
+          (f) => `• ${f.routerName}: ${f.title} — ${f.recommendation}`,
+        ),
+      );
+    } else {
+      lines.push(`• Belum ada temuan anomali tren konsisten saat ini.`);
+    }
+    if (learnedInsights.sfpDriftWatch.length > 0) {
+      lines.push(
+        ``,
+        `PANTAUAN PERGESERAN REDAMAN SFP:`,
+        ...learnedInsights.sfpDriftWatch.map(
+          (s) => `• ${s.routerName} ${s.port}: ${s.currentRxDbm} dBm (baseline sehat ${s.baselineRxDbm} dBm, turun ${s.driftDb} dB)`,
+        ),
+      );
+    }
+    if (learnedInsights.routerBaselines.length > 0) {
+      lines.push(
+        ``,
+        `BASELINE ROUTER YANG SUDAH DIPELAJARI:`,
+        ...learnedInsights.routerBaselines.map(
+          (b) =>
+            `• ${b.routerName}: CPU jam ini ${b.avgCpuThisHourPct ?? '-'}% (puncak ${b.peakCpuPct}% jam ${String(b.peakCpuHour).padStart(2, '0')}.00) · RAM ${b.avgRamPct}%${b.avgPingMs !== null ? ` · Ping normal ${b.avgPingMs} ms` : ''}`,
+        ),
+      );
+    }
+    return `${lines.join('\n')}${memoryFooter()}`;
   }
 
   if (/(trafik|traffic|bandwidth|mbps|olt|uplink)/i.test(q)) {

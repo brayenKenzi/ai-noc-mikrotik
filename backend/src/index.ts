@@ -24,6 +24,7 @@ import { TopologyStore } from './topologyStore.js';
 import { AiMemoryStore } from './aiMemoryStore.js';
 import { RscBackupManager } from './rscBackupManager.js';
 import { TrafficPatternLearner } from './trafficPatternLearner.js';
+import { SpvLearningEngine } from './spvLearningEngine.js';
 import { NmsClient } from './nmsClient.js';
 import { NmsToolSuite } from './nmsTools.js';
 import { SyslogUdpServer, parseMikrotikSyslog } from './syslogReceiver.js';
@@ -287,6 +288,9 @@ export async function createNocServer() {
   const trafficPatternLearner = new TrafficPatternLearner(dataDir);
   await trafficPatternLearner.init();
 
+  const spvLearningEngine = new SpvLearningEngine(dataDir);
+  await spvLearningEngine.init();
+
   const nmsClient = new NmsClient();
   const nmsTools = new NmsToolSuite(nmsClient);
 
@@ -340,6 +344,7 @@ export async function createNocServer() {
     aiMemoryStore,
     rscBackupManager,
     trafficPatternLearner,
+    spvLearningEngine,
     nmsTools,
     externalPingTargets,
   });

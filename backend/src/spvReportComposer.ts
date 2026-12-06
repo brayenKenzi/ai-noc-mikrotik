@@ -1,4 +1,5 @@
 import { sanitizePlainAiText } from './antigravityBridge.js';
+import type { ProactiveFinding } from './spvLearningEngine.js';
 import type {
   LiveTopologyLink,
   OfficeAgentView,
@@ -333,5 +334,63 @@ export function composeSpvRecoveryReport(
     `STATUS KEMBALI NORMAL`,
     ...items.map((it) => `• ${it.routerName} (${it.agentName}): ${it.detail}`),
   ];
+  return sanitizePlainAiText(lines.join('\n'));
+}
+
+export async function composeSpvProactiveInsightReport(params: {
+  readonly findings: readonly ProactiveFinding[];
+  readonly patternContext?: FleetPatternSnapshot;
+  readonly useAiConclusion?: boolean;
+}): Promise<string> {
+  const { findings, patternContext, useAiConclusion = true } = params;
+  const affectedRouters = Array.from(new Set(findings.map((f) => `${f.routerName} (${f.agentName})`)));
+
+  let conclusion =
+    findings.length === 1
+      ? `SPV AI mendeteksi tren ${findings[0]!.title} yang bertahan konsisten dan bukan sekadar lonjakan sesaat. Silakan jadwalkan pengecekan sesuai saran pencegahan di atas agar kualitas layanan pelanggan tetap terjaga.`
+      : `SPV AI merangkum ${findings.length} temuan tren konsisten pada ${affectedRouters.join(', ')} dalam 1 laporan ringkas anti-spam. Disarankan tindak lanjut preventif agar tidak berkembang menjadi gangguan total.`;
+
+  if (useAiConclusion) {
+    const aiText = await askGeminiShortConclusion(
+      [
+        'Kamu adalah SPV NOC (Supervisor AI jaringan ISP MikroTik).',
+        'Simpulkan daftar temuan proaktif hasil pembelajaran jangka panjang berikut dalam 2 sampai 3 kalimat Bahasa Indonesia yang tenang, cerdas, dan praktis bagi pemilik ISP.',
+        'Jelaskan kenapa temuan ini penting dicegah dini dan mana prioritas utama yang perlu dicek.',
+        'DILARANG memakai tanda bintang (*), pagar (#), atau bullet.',
+      ].join(' '),
+      {
+        findings: findings.map((f) => ({
+          router: f.routerName,
+          agent: f.agentName,
+          category: f.category,
+          severity: f.severity,
+          title: f.title,
+          detail: f.detail,
+          recommendation: f.recommendation,
+        })),
+        periodLabel: patternContext?.periodLabel ?? null,
+      },
+    );
+    if (aiText) conclusion = aiText;
+  }
+
+  const lines: string[] = [
+    `💡 TEMUAN PROAKTIF SPV AI`,
+    `${new Date().toLocaleString('id-ID')}`,
+    `━━━━━━━━━━━━━━━━━━━━━━━━`,
+    ``,
+    `ANALISA PREVENTIF TERKONFIRMASI (${findings.length} TEMUAN)`,
+  ];
+
+  for (const f of findings) {
+    lines.push(
+      `• ${f.routerName} — Agen: ${f.agentName}`,
+      `  Temuan : ${f.title}`,
+      `  Detail : ${f.detail}`,
+      `  Saran  : ${f.recommendation}`,
+    );
+  }
+
+  lines.push(``, `KESIMPULAN ANALISA SPV AI`, conclusion);
   return sanitizePlainAiText(lines.join('\n'));
 }
