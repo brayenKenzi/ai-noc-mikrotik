@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { RouterDevice, RouterTelemetry, SyslogEntry } from './types.js';
+import type { InterfaceMetric, RouterDevice, RouterTelemetry, SyslogEntry } from './types.js';
 import { isRadiusTimeoutMessage, parseHotspotFailedLogin } from './syslogReceiver.js';
 
 export interface HourlyResourceBucket {
@@ -45,6 +45,40 @@ export interface ProactiveFinding {
   readonly streak: number;
 }
 
+export interface CmkHourlyBucket {
+  readonly avgRxMbps: number;
+  readonly avgTxMbps: number;
+  readonly avgTotalMbps: number;
+  readonly maxMbps: number;
+  readonly samples: number;
+}
+
+export interface CmkTrafficProfile {
+  readonly routerId: string;
+  readonly routerName: string;
+  readonly agentName: string;
+  readonly interfaceName: string;
+  readonly saturationCapMbps: number;
+  readonly peakRxMbps: number;
+  readonly peakTotalMbps: number;
+  readonly peakHour: number;
+  readonly lastRxMbps: number;
+  readonly lastTxMbps: number;
+  readonly lastTotalMbps: number;
+  readonly hourly: Readonly<Record<string, CmkHourlyBucket>>;
+}
+
+export interface CmkWatchdogEvent {
+  readonly kind: 'saturated' | 'total_drop' | 'recovered';
+  readonly key: string;
+  readonly routerId: string;
+  readonly routerName: string;
+  readonly agentName: string;
+  readonly interfaceName: string;
+  readonly headline: string;
+  readonly verificationNote: string;
+}
+
 export interface SpvLearnedKnowledgeContext {
   readonly learnedRoutersCount: number;
   readonly routerBaselines: readonly {
@@ -66,6 +100,18 @@ export interface SpvLearnedKnowledgeContext {
     readonly currentRxDbm: number;
     readonly driftDb: number;
   }[];
+  readonly cmkTrafficProfile: {
+    readonly routerName: string;
+    readonly interfaceName: string;
+    readonly saturationCapMbps: number;
+    readonly currentRxMbps: number;
+    readonly currentTxMbps: number;
+    readonly avgTotalThisHourMbps: number | null;
+    readonly peakRxMbps: number;
+    readonly peakTotalMbps: number;
+    readonly peakHour: number;
+    readonly activeAlerts: readonly string[];
+  } | null;
   readonly activeProactiveFindings: readonly ProactiveFinding[];
   readonly waBudget: {
     readonly sentToday: number;
@@ -80,12 +126,14 @@ export interface SpvLearningEngineOptions {
   readonly perFindingCooldownMs?: number;
   readonly globalDigestGapMs?: number;
   readonly observeIntervalMs?: number;
+  readonly cmkSaturationCapMbps?: number;
 }
 
 interface PersistedKnowledgeState {
   readonly updatedAt: string;
   readonly profiles: Readonly<Record<string, RouterResourceProfile>>;
   readonly sfpBaselines: Readonly<Record<string, SfpBaselineEntry>>;
+  readonly cmkProfile: CmkTrafficProfile | null;
   readonly lastDispatchedByKey: Readonly<Record<string, number>>;
   readonly lastGlobalDigestMs: number;
   readonly dailyDigestDate: string;
@@ -98,8 +146,27 @@ const DEFAULT_PER_FINDING_COOLDOWN_MS = 6 * 3_600_000;
 const DEFAULT_GLOBAL_DIGEST_GAP_MS = 2 * 3_600_000;
 const DEFAULT_MAX_DAILY_WA_DIGESTS = 3;
 const REQUIRED_CONFIRM_STREAK = 3;
+const CMK_SATURATION_CONFIRM_STREAK = 5;
+const CMK_DEFAULT_CAP_MBPS = 500;
 const LINK_FLAP_WINDOW_MS = 6 * 3_600_000;
 const AUTH_LOOP_WINDOW_MS = 3_600_000;
+
+/**
+ * Resolves the primary CMK ISP uplink interface strictly on the core router (`CORE Mongkonai`),
+ * preferring `vlan2000-CMK` or `ether1-METRO CMK`, and ignoring branch VPN standby tunnels named `CMK`.
+ */
+export function findPrimaryCmkInterface(
+  router: RouterDevice,
+  interfaces: readonly InterfaceMetric[],
+): InterfaceMetric | null {
+  if (router.role !== 'core' && router.dutyRole !== 'core_vlan_watchdog') {
+    return null;
+  }
+  const exactVlan = interfaces.find((i) => i.name.trim().toLowerCase() === 'vlan2000-cmk');
+  if (exactVlan) return exactVlan;
+  const coreCmk = interfaces.find((i) => /(?:vlan.*cmk|metro.*cmk)/i.test(i.name));
+  return coreCmk ?? null;
+}
 
 /**
  * Sleep / maintenance window (23:00–06:59 local): suppress proactive WA digests so
@@ -140,10 +207,20 @@ export class SpvLearningEngine {
   private readonly perFindingCooldownMs: number;
   private readonly globalDigestGapMs: number;
   private readonly maxDailyWaDigests: number;
+  private readonly cmkSaturationCapMbps: number;
 
   private profiles: Readonly<Record<string, RouterResourceProfile>> = {};
   private sfpBaselines: Readonly<Record<string, SfpBaselineEntry>> = {};
+  private cmkProfile: CmkTrafficProfile | null = null;
   private streaks: Readonly<Record<string, { readonly count: number; readonly firstObservedAt: string }>> = {};
+  private cmkSatStreak = 0;
+  private cmkSatOkStreak = 0;
+  private cmkSatActive = false;
+  private cmkDropStreak = 0;
+  private cmkDropOkStreak = 0;
+  private cmkDropActive = false;
+  private cmkLastLiveMbps = 0;
+  private cmkLastHourlySampleMs = 0;
   private currentFindings: readonly ProactiveFinding[] = [];
   private lastDispatchedByKey: Readonly<Record<string, number>> = {};
   private lastGlobalDigestMs = 0;
@@ -159,6 +236,7 @@ export class SpvLearningEngine {
     this.perFindingCooldownMs = options.perFindingCooldownMs ?? DEFAULT_PER_FINDING_COOLDOWN_MS;
     this.globalDigestGapMs = options.globalDigestGapMs ?? DEFAULT_GLOBAL_DIGEST_GAP_MS;
     this.maxDailyWaDigests = options.maxDailyWaDigests ?? DEFAULT_MAX_DAILY_WA_DIGESTS;
+    this.cmkSaturationCapMbps = options.cmkSaturationCapMbps ?? CMK_DEFAULT_CAP_MBPS;
   }
 
   async init(): Promise<void> {
@@ -171,6 +249,10 @@ export class SpvLearningEngine {
       }
       if (parsed.sfpBaselines && typeof parsed.sfpBaselines === 'object') {
         this.sfpBaselines = { ...parsed.sfpBaselines };
+      }
+      if (parsed.cmkProfile && typeof parsed.cmkProfile === 'object') {
+        this.cmkProfile = parsed.cmkProfile;
+        this.cmkLastLiveMbps = Math.max(parsed.cmkProfile.lastTotalMbps ?? 0, parsed.cmkProfile.peakTotalMbps ?? 0);
       }
       if (parsed.lastDispatchedByKey && typeof parsed.lastDispatchedByKey === 'object') {
         this.lastDispatchedByKey = { ...parsed.lastDispatchedByKey };
@@ -452,6 +534,182 @@ export class SpvLearningEngine {
     return this.currentFindings;
   }
 
+  getActiveCmkAlerts(routerId: string): readonly string[] {
+    if (!this.cmkProfile || this.cmkProfile.routerId !== routerId) return [];
+    const alerts: string[] = [];
+    if (this.cmkSatActive) {
+      alerts.push(
+        `🔥 TRAFIK CMK MENTOK ${this.cmkSaturationCapMbps}M (${this.cmkProfile.interfaceName}): Rx ${this.cmkProfile.lastRxMbps} / Tx ${this.cmkProfile.lastTxMbps} Mbps`,
+      );
+    }
+    if (this.cmkDropActive) {
+      alerts.push(
+        `📉 TRAFIK CMK DROP TOTAL (${this.cmkProfile.interfaceName}): ${this.cmkProfile.lastTotalMbps} Mbps!`,
+      );
+    }
+    return alerts;
+  }
+
+  /**
+   * Continuously learns CMK primary uplink traffic per hour and detects TWO urgent conditions
+   * in real time (every poll cycle):
+   * 1) Sustained >= 95% ceiling saturation (e.g. >= 475 Mbps for 500 Mbps link across 5 polls)
+   * 2) Total traffic drop (interface down or <= 2 Mbps total after carrying live traffic)
+   */
+  evaluateCmkRealtime(
+    router: RouterDevice,
+    tel: RouterTelemetry,
+    now = new Date(),
+    bypassHourlyInterval = false,
+  ): readonly CmkWatchdogEvent[] {
+    if (router.simulated || !tel.reachable) return [];
+    const cmkIf = findPrimaryCmkInterface(router, tel.interfaces);
+    if (!cmkIf) return [];
+
+    const nowMs = now.getTime();
+    const hourKey = String(now.getHours());
+    const rxMbps = round1(cmkIf.rxMbps);
+    const txMbps = round1(cmkIf.txMbps);
+    const totalMbps = round1(rxMbps + txMbps);
+    const maxDirMbps = Math.max(rxMbps, txMbps);
+
+    if (cmkIf.running && totalMbps >= 15) {
+      this.cmkLastLiveMbps = totalMbps;
+    }
+
+    const prevProf = this.cmkProfile;
+    const prevBucket = prevProf?.hourly[hourKey];
+    let nextHourly = prevProf?.hourly ?? {};
+    if (bypassHourlyInterval || nowMs - this.cmkLastHourlySampleMs >= 55_000 || !prevBucket) {
+      this.cmkLastHourlySampleMs = nowMs;
+      const nextBucket: CmkHourlyBucket = prevBucket
+        ? {
+            avgRxMbps: round1(prevBucket.avgRxMbps * 0.88 + rxMbps * 0.12),
+            avgTxMbps: round1(prevBucket.avgTxMbps * 0.88 + txMbps * 0.12),
+            avgTotalMbps: round1(prevBucket.avgTotalMbps * 0.88 + totalMbps * 0.12),
+            maxMbps: round1(Math.max(prevBucket.maxMbps, maxDirMbps)),
+            samples: Math.min(9999, prevBucket.samples + 1),
+          }
+        : {
+            avgRxMbps: rxMbps,
+            avgTxMbps: txMbps,
+            avgTotalMbps: totalMbps,
+            maxMbps: maxDirMbps,
+            samples: 1,
+          };
+      nextHourly = { ...nextHourly, [hourKey]: nextBucket };
+      this.dirty = true;
+    }
+
+    const isNewPeak = !prevProf || maxDirMbps > prevProf.peakRxMbps;
+    this.cmkProfile = {
+      routerId: router.id,
+      routerName: router.name,
+      agentName: router.agentName,
+      interfaceName: cmkIf.name,
+      saturationCapMbps: this.cmkSaturationCapMbps,
+      peakRxMbps: isNewPeak ? round1(rxMbps) : prevProf.peakRxMbps,
+      peakTotalMbps: !prevProf || totalMbps > prevProf.peakTotalMbps ? totalMbps : prevProf.peakTotalMbps,
+      peakHour: isNewPeak ? now.getHours() : prevProf.peakHour,
+      lastRxMbps: rxMbps,
+      lastTxMbps: txMbps,
+      lastTotalMbps: totalMbps,
+      hourly: nextHourly,
+    };
+
+    const events: CmkWatchdogEvent[] = [];
+    const hourAvgTotal = nextHourly[hourKey]?.avgTotalMbps ?? totalMbps;
+    const satThreshold = round1(this.cmkSaturationCapMbps * 0.95);
+    const satRecoverThreshold = round1(this.cmkSaturationCapMbps * 0.84);
+
+    // 1. Sustained 500 Mbps Saturation Watchdog
+    const satKey = `cmk_saturated:${router.id}:${cmkIf.name}`;
+    if (cmkIf.running && maxDirMbps >= satThreshold) {
+      this.cmkSatStreak += 1;
+      this.cmkSatOkStreak = 0;
+      if (!this.cmkSatActive && this.cmkSatStreak >= CMK_SATURATION_CONFIRM_STREAK) {
+        this.cmkSatActive = true;
+        events.push({
+          kind: 'saturated',
+          key: satKey,
+          routerId: router.id,
+          routerName: router.name,
+          agentName: router.agentName,
+          interfaceName: cmkIf.name,
+          headline: `TRAFIK CMK (${cmkIf.name}) MENTOK KAPASITAS ${this.cmkSaturationCapMbps} Mbps! Saat ini RX ${rxMbps} / TX ${txMbps} Mbps`,
+          verificationNote: `Terpantau penuh ≥ ${satThreshold} Mbps selama ${this.cmkSatStreak}x cek berturut-turut (rata-rata jam ${String(now.getHours()).padStart(2, '0')}.00: ${hourAvgTotal} Mbps). Segera pertimbangkan aktivasi failover/split trafik atau upgrade kapasitas CMK.`,
+        });
+      }
+    } else {
+      this.cmkSatStreak = 0;
+      if (this.cmkSatActive && cmkIf.running && maxDirMbps <= satRecoverThreshold) {
+        this.cmkSatOkStreak += 1;
+        if (this.cmkSatOkStreak >= REQUIRED_CONFIRM_STREAK) {
+          this.cmkSatActive = false;
+          this.cmkSatOkStreak = 0;
+          events.push({
+            kind: 'recovered',
+            key: satKey,
+            routerId: router.id,
+            routerName: router.name,
+            agentName: router.agentName,
+            interfaceName: cmkIf.name,
+            headline: `Trafik CMK (${cmkIf.name}) kembali lega di bawah batas penuh (${rxMbps}/${txMbps} Mbps)`,
+            verificationNote: `Trafik turun di bawah ${satRecoverThreshold} Mbps selama 3x pemeriksaan.`,
+          });
+        }
+      } else {
+        this.cmkSatOkStreak = 0;
+      }
+    }
+
+    // 2. Total Traffic Drop Watchdog (active 24/7 including night hours!)
+    const dropKey = `cmk_total_drop:${router.id}:${cmkIf.name}`;
+    const hadMeaningfulTraffic = (this.cmkProfile?.peakTotalMbps ?? 0) >= 20 || this.cmkLastLiveMbps >= 15;
+    const isTotalDrop = !cmkIf.running || (totalMbps <= 2.0 && hadMeaningfulTraffic);
+    if (isTotalDrop) {
+      this.cmkDropStreak += 1;
+      this.cmkDropOkStreak = 0;
+      if (!this.cmkDropActive && this.cmkDropStreak >= REQUIRED_CONFIRM_STREAK) {
+        this.cmkDropActive = true;
+        const reason = !cmkIf.running ? `port ${cmkIf.name} DOWN/putus` : `trafik jatuh total ke ${totalMbps} Mbps`;
+        events.push({
+          kind: 'total_drop',
+          key: dropKey,
+          routerId: router.id,
+          routerName: router.name,
+          agentName: router.agentName,
+          interfaceName: cmkIf.name,
+          headline: `TRAFIK CMK (${cmkIf.name}) DROP TOTAL — ${reason} (sebelumnya ${this.cmkLastLiveMbps} Mbps)!`,
+          verificationNote: `Terverifikasi ${this.cmkDropStreak}x berturut-turut (${reason}; rata-rata jam ${String(now.getHours()).padStart(2, '0')}.00: ${hourAvgTotal} Mbps). Segera cek BGP/Metro CMK atau alihkan jalur backup.`,
+        });
+      }
+    } else {
+      this.cmkDropStreak = 0;
+      if (this.cmkDropActive && cmkIf.running && totalMbps >= 10.0) {
+        this.cmkDropOkStreak += 1;
+        if (this.cmkDropOkStreak >= REQUIRED_CONFIRM_STREAK) {
+          this.cmkDropActive = false;
+          this.cmkDropOkStreak = 0;
+          events.push({
+            kind: 'recovered',
+            key: dropKey,
+            routerId: router.id,
+            routerName: router.name,
+            agentName: router.agentName,
+            interfaceName: cmkIf.name,
+            headline: `Trafik CMK (${cmkIf.name}) kembali mengalir normal (${rxMbps}/${txMbps} Mbps)`,
+            verificationNote: `Trafik CMK pulih stabil >= 10 Mbps selama 3x pemeriksaan.`,
+          });
+        }
+      } else {
+        this.cmkDropOkStreak = 0;
+      }
+    }
+
+    return events;
+  }
+
   private getEffectiveDailyCount(now = new Date()): number {
     return this.dailyDigestDate === localDateKey(now) ? this.dailyDigestCount : 0;
   }
@@ -540,6 +798,20 @@ export class SpvLearningEngine {
       learnedRoutersCount: routerBaselines.length,
       routerBaselines,
       sfpDriftWatch: sfpDriftWatch.slice(0, 8),
+      cmkTrafficProfile: this.cmkProfile
+        ? {
+            routerName: this.cmkProfile.routerName,
+            interfaceName: this.cmkProfile.interfaceName,
+            saturationCapMbps: this.cmkProfile.saturationCapMbps,
+            currentRxMbps: this.cmkProfile.lastRxMbps,
+            currentTxMbps: this.cmkProfile.lastTxMbps,
+            avgTotalThisHourMbps: this.cmkProfile.hourly[hourKey]?.avgTotalMbps ?? null,
+            peakRxMbps: this.cmkProfile.peakRxMbps,
+            peakTotalMbps: this.cmkProfile.peakTotalMbps,
+            peakHour: this.cmkProfile.peakHour,
+            activeAlerts: this.getActiveCmkAlerts(this.cmkProfile.routerId),
+          }
+        : null,
       activeProactiveFindings: this.currentFindings,
       waBudget: {
         sentToday: this.getEffectiveDailyCount(now),
@@ -557,6 +829,7 @@ export class SpvLearningEngine {
       updatedAt: now.toISOString(),
       profiles: this.profiles,
       sfpBaselines: this.sfpBaselines,
+      cmkProfile: this.cmkProfile,
       lastDispatchedByKey: this.lastDispatchedByKey,
       lastGlobalDigestMs: this.lastGlobalDigestMs,
       dailyDigestDate: this.dailyDigestDate,

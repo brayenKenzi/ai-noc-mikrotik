@@ -927,6 +927,7 @@ export class NocOrchestrator {
     candidate: Omit<VerifiedIncidentItem, 'verificationNote' | 'detectedAt'> & {
       readonly checkInterfaceDown?: string;
       readonly isTrafficDropOnly?: boolean;
+      readonly verificationNoteOverride?: string;
     },
   ): Promise<void> {
     if (!this.fonnteNotifier) return;
@@ -986,7 +987,7 @@ export class NocOrchestrator {
       routerName: router.name,
       agentName: router.agentName,
       headline: candidate.headline,
-      verificationNote,
+      verificationNote: candidate.verificationNoteOverride ?? verificationNote,
       detectedAt: new Date().toISOString(),
     };
 
@@ -1469,6 +1470,33 @@ export class NocOrchestrator {
                 }
               }
             }
+
+            // Evaluate dedicated CMK primary uplink watchdog (500 Mbps ceiling saturation & total drop 24/7)
+            const cmkEvents = this.spvLearningEngine?.evaluateCmkRealtime(router, tel) ?? [];
+            for (const cmkEv of cmkEvents) {
+              if (cmkEv.kind === 'saturated' || cmkEv.kind === 'total_drop') {
+                void this.verifyAndQueueIncident(router, {
+                  key: cmkEv.key,
+                  category: 'link',
+                  routerId: cmkEv.routerId,
+                  routerName: cmkEv.routerName,
+                  agentName: cmkEv.agentName,
+                  headline: cmkEv.headline,
+                  verificationNoteOverride: cmkEv.verificationNote,
+                });
+                void this.aiMemoryStore
+                  ?.addFact(`${cmkEv.routerName}: ${cmkEv.headline}`, 'SPV CMK Watchdog', 'Trafik CMK')
+                  .catch(() => {});
+              } else if (cmkEv.kind === 'recovered') {
+                this.queueRecoveryNotification({
+                  key: cmkEv.key,
+                  routerId: cmkEv.routerId,
+                  routerName: cmkEv.routerName,
+                  agentName: cmkEv.agentName,
+                  detail: cmkEv.headline,
+                });
+              }
+            }
           }
         }
         if (tel.status === 'critical' || tel.status === 'offline') {
@@ -1704,6 +1732,9 @@ export class NocOrchestrator {
             `🌅 REDAMAN SFP KRITIS (${sfp.name}): RX ${sfp.rxPowerDbm ?? 'LOS'} dBm${sfp.temperatureC !== null ? ` · ${sfp.temperatureC}°C` : ''}`,
           );
         }
+      }
+      for (const cmkMsg of this.spvLearningEngine?.getActiveCmkAlerts(r.id) ?? []) {
+        mendesak.push(cmkMsg);
       }
       if (
         interfacePingResult &&

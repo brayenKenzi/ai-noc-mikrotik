@@ -673,7 +673,7 @@ export async function generateSpvFleetAnswer(options: {
     `2. Bedakan jelas antara PPPoE Aktif, Mass-Disconnect PPPoE (OLT/FO putus), Hotspot Aktif, Host Hotspot, DHCP Lease, dan Gagal Login Hotspot.`,
     `3. Gunakan fiberTopologyMap untuk menjelaskan rute kabel FO antar perangkat (dari port mana ke router mana & status live Mbps-nya).`,
     `4. Gunakan longTermMemory (learnedFactsFromAdmin dan relevantPastChats) agar kamu mengingat semua pelajaran, SOP, dan diskusi lama dengan admin. Jika justTaughtNewFact terisi, konfirmasi bahwa ilmu/info baru itu sudah tersimpan permanen di memori SPV NOC.`,
-    `5. Gunakan bandwidthUsagePatterns & autonomousLearnedKnowledge untuk memahami pola pemakaian bandwidth, baseline CPU/RAM/Ping per jam, pergeseran redaman SFP (dB drift), dan temuan proaktif jangka panjang.`,
+    `5. Gunakan bandwidthUsagePatterns & autonomousLearnedKnowledge (termasuk cmkTrafficProfile untuk uplink CMK 500M) untuk memahami pola pemakaian bandwidth, baseline CPU/RAM/Ping per jam, pergeseran redaman SFP (dB drift), dan temuan proaktif jangka panjang.`,
     `6. Selalu sebutkan NAMA ROUTER dan NAMA AGEN penjaga terbarunya persis sesuai field routerName dan agentOperator di JSON.`,
     `7. Susun jawaban secara SANGAT RAPI, terstruktur per bagian dengan garis pemisah bersih bila perlu, enak dilihat di layar HP, dan tutup laporan dengan bagian KESIMPULAN ANALISA SPV AI.`,
     `8. JANGAN PERNAH mengarang angka di luar JSON.`,
@@ -931,11 +931,21 @@ export function buildDeterministicSpvReply(
     return lines.join('\n');
   }
 
-  if (!wantsFullFleet && /(temuan|proaktif|pelajari|kebiasaan|baseline|trend)/i.test(q) && learnedInsights) {
+  if (!wantsFullFleet && /(temuan|proaktif|pelajari|kebiasaan|baseline|trend|\bcmk\b)/i.test(q) && learnedInsights) {
     const lines = [
       `💡 PENGETAHUAN & TEMUAN PROAKTIF SPV AI:`,
       `• Router dipelajari: ${learnedInsights.learnedRoutersCount} perangkat · Kuota WA Proaktif hari ini: ${learnedInsights.waBudget.sentToday}/${learnedInsights.waBudget.maxPerDay}${learnedInsights.waBudget.quietHours ? ' (Jam Tenang 23:00-07:00 aktif)' : ''}`,
     ];
+    if (learnedInsights.cmkTrafficProfile) {
+      const c = learnedInsights.cmkTrafficProfile;
+      lines.push(
+        ``,
+        `PROFIL TRAFIK UPLINK CMK (${c.routerName} · ${c.interfaceName}):`,
+        `• Saat ini: RX ${c.currentRxMbps} Mbps / TX ${c.currentTxMbps} Mbps · Batas penuh: ${c.saturationCapMbps} Mbps`,
+        `• Rata-rata jam ini: ${c.avgTotalThisHourMbps ?? '-'} Mbps · Rekor puncak: ${c.peakTotalMbps} Mbps (jam ${String(c.peakHour).padStart(2, '0')}.00)`,
+        ...(c.activeAlerts.length > 0 ? c.activeAlerts.map((a) => `• STATUS: ${a}`) : [`• Status CMK: Aman (tidak mentok ${c.saturationCapMbps}M & tidak drop total)`]),
+      );
+    }
     if (learnedInsights.activeProactiveFindings.length > 0) {
       lines.push(
         ``,

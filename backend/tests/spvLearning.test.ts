@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { DEFAULT_ROUTERS } from '../src/inventory.js';
-import { SpvLearningEngine, isProactiveQuietHour } from '../src/spvLearningEngine.js';
+import {
+  SpvLearningEngine,
+  findPrimaryCmkInterface,
+  isProactiveQuietHour,
+} from '../src/spvLearningEngine.js';
 import { composeSpvProactiveInsightReport } from '../src/spvReportComposer.js';
 import type { RouterTelemetry, SfpOpticalMetric, SyslogEntry } from '../src/types.js';
 
@@ -227,5 +231,119 @@ describe('SPV Autonomous Learning Engine & Anti-Spam WA Guardrails', () => {
     assert.ok(text.includes('CRS Mongkonai'));
     assert.ok(!text.includes('*'));
     assert.ok(!text.includes('#'));
+  });
+
+  it('learns CMK primary uplink traffic and triggers immediate alerts on 500 Mbps ceiling saturation and total drop', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'spv-learn-cmk-'));
+    const engine = new SpvLearningEngine(tmpDir, { observeIntervalMs: 0, cmkSaturationCapMbps: 500 });
+    await engine.init();
+
+    const coreRouter = { ...DEFAULT_ROUTERS[2]!, simulated: false, dutyRole: 'core_vlan_watchdog' as const };
+    const branchRouter = { ...DEFAULT_ROUTERS[6]!, simulated: false };
+
+    // 1. Primary resolver matches vlan2000-CMK on CORE and ignores branch standby VPN named CMK
+    const coreIfs = [
+      { name: 'vlan2000-CMK', running: true, disabled: false, rxMbps: 350, txMbps: 35 },
+      { name: 'ether1-METRO CMK', running: true, disabled: false, rxMbps: 360, txMbps: 40 },
+    ];
+    const branchIfs = [{ name: 'CMK', running: true, disabled: false, rxMbps: 500, txMbps: 100 }];
+    assert.equal(findPrimaryCmkInterface(coreRouter, coreIfs)?.name, 'vlan2000-CMK');
+    assert.equal(findPrimaryCmkInterface(branchRouter, branchIfs), null);
+
+    // 2. Establish healthy live CMK traffic (350 Mbps RX / 35 Mbps TX)
+    const dayTime = new Date(2026, 11, 6, 19, 30, 0);
+    assert.equal(
+      engine.evaluateCmkRealtime(coreRouter, makeTelemetry(coreRouter.id, { interfaces: coreIfs }), dayTime, true).length,
+      0,
+    );
+
+    // 3. 500 Mbps ceiling saturation: polls 1..4 do not fire yet; poll 5 fires `saturated` once; poll 6 does not spam
+    const satIfs = [{ name: 'vlan2000-CMK', running: true, disabled: false, rxMbps: 488, txMbps: 42 }];
+    for (let i = 0; i < 4; i++) {
+      const evs = engine.evaluateCmkRealtime(
+        coreRouter,
+        makeTelemetry(coreRouter.id, { interfaces: satIfs }),
+        dayTime,
+        true,
+      );
+      assert.equal(evs.length, 0);
+    }
+    const evSat5 = engine.evaluateCmkRealtime(
+      coreRouter,
+      makeTelemetry(coreRouter.id, { interfaces: satIfs }),
+      dayTime,
+      true,
+    );
+    assert.equal(evSat5.length, 1);
+    assert.equal(evSat5[0]?.kind, 'saturated');
+    assert.ok(engine.getActiveCmkAlerts(coreRouter.id).some((a) => a.includes('500M')));
+    // Poll 6 while still saturated must NOT re-emit
+    assert.equal(
+      engine.evaluateCmkRealtime(coreRouter, makeTelemetry(coreRouter.id, { interfaces: satIfs }), dayTime, true).length,
+      0,
+    );
+
+    // Recovers after 3 consecutive polls <= 420 Mbps
+    const calmIfs = [{ name: 'vlan2000-CMK', running: true, disabled: false, rxMbps: 340, txMbps: 25 }];
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        engine.evaluateCmkRealtime(coreRouter, makeTelemetry(coreRouter.id, { interfaces: calmIfs }), dayTime, true).length,
+        0,
+      );
+    }
+    const evSatRec = engine.evaluateCmkRealtime(
+      coreRouter,
+      makeTelemetry(coreRouter.id, { interfaces: calmIfs }),
+      dayTime,
+      true,
+    );
+    assert.equal(evSatRec.length, 1);
+    assert.equal(evSatRec[0]?.kind, 'recovered');
+    assert.equal(engine.getActiveCmkAlerts(coreRouter.id).length, 0);
+
+    // 4. Total drop (<= 2 Mbps) fires 24/7 even at 02:30 night time on 3rd consecutive poll & recovers >= 10 Mbps
+    const nightTime = new Date(2026, 11, 7, 2, 30, 0);
+    const deadIfs = [{ name: 'vlan2000-CMK', running: true, disabled: false, rxMbps: 0.4, txMbps: 0.2 }];
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        engine.evaluateCmkRealtime(coreRouter, makeTelemetry(coreRouter.id, { interfaces: deadIfs }), nightTime, true).length,
+        0,
+      );
+    }
+    const evDrop3 = engine.evaluateCmkRealtime(
+      coreRouter,
+      makeTelemetry(coreRouter.id, { interfaces: deadIfs }),
+      nightTime,
+      true,
+    );
+    assert.equal(evDrop3.length, 1);
+    assert.equal(evDrop3[0]?.kind, 'total_drop');
+    assert.ok(engine.getActiveCmkAlerts(coreRouter.id).some((a) => a.includes('DROP TOTAL')));
+
+    // Recover after 3 polls >= 10 Mbps
+    for (let i = 0; i < 2; i++) {
+      assert.equal(
+        engine.evaluateCmkRealtime(coreRouter, makeTelemetry(coreRouter.id, { interfaces: calmIfs }), nightTime, true).length,
+        0,
+      );
+    }
+    const evDropRec = engine.evaluateCmkRealtime(
+      coreRouter,
+      makeTelemetry(coreRouter.id, { interfaces: calmIfs }),
+      nightTime,
+      true,
+    );
+    assert.equal(evDropRec.length, 1);
+    assert.equal(evDropRec[0]?.kind, 'recovered');
+
+    // 5. Persist & reload CMK profile
+    await engine.flush(nightTime);
+    const reloaded = new SpvLearningEngine(tmpDir, { observeIntervalMs: 0 });
+    await reloaded.init();
+    const ctx = reloaded.buildChatKnowledgeContext(dayTime);
+    assert.ok(ctx.cmkTrafficProfile);
+    assert.equal(ctx.cmkTrafficProfile?.interfaceName, 'vlan2000-CMK');
+    assert.equal(ctx.cmkTrafficProfile?.saturationCapMbps, 500);
+    assert.ok((ctx.cmkTrafficProfile?.peakRxMbps ?? 0) >= 488);
   });
 });
