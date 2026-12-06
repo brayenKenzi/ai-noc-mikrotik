@@ -58,6 +58,7 @@ import type {
 import {
   isAnomalySyslog,
   isRadiusTimeoutMessage,
+  isRoutineNonIncidentLog,
   parseHotspotFailedLogin,
   parseRadiusTimeoutUser,
 } from './syslogReceiver.js';
@@ -1594,7 +1595,7 @@ export class NocOrchestrator {
       const menunggu = pending.map((p) => `[#${p.id}] ${p.incidentSummary} → Setujui ${p.proposal.actionType}?`);
       const mendesak: string[] = [];
 
-      if (radiusLogs[0]) {
+      if (radiusTimeoutCount >= 3 && radiusLogs[0]) {
         const failedUser = parseRadiusTimeoutUser(radiusLogs[0].message) ?? 'unknown';
         mendesak.push(`🚨 RADIUS TIMEOUT (${radiusTimeoutCount}x): user "${failedUser}" gagal autentikasi!`);
       }
@@ -1631,7 +1632,7 @@ export class NocOrchestrator {
             : `❌ PING ${interfacePingResult.label}: RTO / PUTUS!`,
         );
       }
-      if (ping && (ping.status === 'high' || ping.status === 'critical' || ping.status === 'down')) {
+      if (ping && (ping.status === 'critical' || ping.status === 'down')) {
         mendesak.push(
           ping.avgMs !== null
             ? `🐢 PING MEMBENGKAK (${r.host}): avg ${ping.avgMs} ms / max ${ping.maxMs} ms · Loss ${ping.packetLossPercent}%`
@@ -1645,7 +1646,12 @@ export class NocOrchestrator {
         mendesak.push(`CPU ${tel.cpuLoadPercent}% / RAM ${tel.memoryUsedPercent}% kritis!`);
       }
       const critLogs = freshLogs
-        .filter((l) => !isRadiusTimeoutMessage(l.message) && (l.severity === 'critical' || l.severity === 'error'))
+        .filter(
+          (l) =>
+            !isRadiusTimeoutMessage(l.message) &&
+            !isRoutineNonIncidentLog(l) &&
+            (l.severity === 'critical' || l.severity === 'error'),
+        )
         .slice(0, 2);
       for (const cl of critLogs) {
         if (pending.length > 0 || mendesak.length === 0) {
@@ -1763,7 +1769,7 @@ export class NocOrchestrator {
     const pendingTotal = allApprovals.filter((a) => a.status === 'PENDING').length;
     const activeAlerts =
       agents.reduce((acc, a) => acc + a.mendesak.length, 0) +
-      this.externalPings.filter((p) => p.status !== 'ok').length;
+      this.externalPings.filter((p) => p.status === 'critical' || p.status === 'down').length;
     const alertSettings = this.getAlertSettings();
     const spvBridge = this.aiBridge?.getState('spv-noc');
     const spvNoc: SpvNocState = {

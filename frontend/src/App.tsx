@@ -2245,6 +2245,26 @@ function SpvNocCommandModal({
   const onlineCount = snapshot.agents.filter((a) => a.telemetry?.reachable).length;
   const messages = spv?.messages ?? [];
   const reports = spv?.reports ?? [];
+  const liveAnomalies = [
+    ...snapshot.agents.flatMap((a) =>
+      a.mendesak.map((text, idx) => ({
+        id: `${a.routerId}:${idx}`,
+        routerId: a.routerId as string | null,
+        routerName: a.routerConfig?.name ?? a.nama,
+        agentName: a.nama,
+        text,
+      })),
+    ),
+    ...(snapshot.externalPings ?? [])
+      .filter((p) => p.status === 'critical' || p.status === 'down')
+      .map((p) => ({
+        id: `ext:${p.target}`,
+        routerId: null as string | null,
+        routerName: 'Ping Internet',
+        agentName: p.target,
+        text: p.avgMs !== null ? `${p.avgMs}ms · Loss ${p.packetLossPercent}%` : 'RTO / PUTUS',
+      })),
+  ];
 
   return (
     <div className="ko-sheet" role="dialog" aria-label="SPV NOC AI Supervisor Command Center" onClick={onClose}>
@@ -2293,6 +2313,54 @@ function SpvNocCommandModal({
             </strong>
           </div>
         </div>
+
+        {liveAnomalies.length > 0 && (
+          <div
+            style={{
+              marginTop: '10px',
+              padding: '10px 12px',
+              borderRadius: '10px',
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
+            }}
+          >
+            <strong style={{ display: 'block', color: '#991b1b', fontSize: '0.84rem', marginBottom: '6px' }}>
+              🚨 {liveAnomalies.length} Anomali Aktif Saat Ini
+            </strong>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {liveAnomalies.map((item) => (
+                <div
+                  key={item.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '0.8rem',
+                    color: '#7f1d1d',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>
+                    <b>{item.routerName}</b> ({item.agentName}): {item.text}
+                  </span>
+                  {item.routerId && (
+                    <button
+                      type="button"
+                      className="noc-link-btn"
+                      onClick={() => {
+                        onClose();
+                        onOpenRouter(item.routerId!);
+                      }}
+                    >
+                      Buka Router
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="noc-tabs" style={{ flexWrap: 'wrap' }}>
           <button type="button" className={tab === 'chat' ? 'is-active' : ''} onClick={() => setTab('chat')}>
@@ -2486,8 +2554,9 @@ function SpvNocCommandModal({
           <div className="noc-spv-reports">
             {reports.length === 0 ? (
               <p style={{ fontSize: '0.84rem', color: '#475569' }}>
-                ✅ Belum ada laporan anomali yang masuk ke SPV NOC. Semua agen NOC terus memantau &amp; akan langsung melapor
-                jika Ping membengkak, RADIUS timeout, atau router bermasalah.
+                {liveAnomalies.length > 0
+                  ? '⚠️ Anomali aktif saat ini ditampilkan pada panel merah di atas. Tab ini khusus menyimpan arsip laporan insiden terverifikasi yang dikirim ke WhatsApp SPV.'
+                  : '✅ Belum ada laporan anomali yang masuk ke SPV NOC. Semua agen NOC terus memantau & akan langsung melapor jika Ping membengkak, RADIUS timeout, atau router bermasalah.'}
               </p>
             ) : (
               reports.map((rep) => (

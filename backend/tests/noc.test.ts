@@ -13,6 +13,7 @@ import {
 import {
   parseMikrotikSyslog,
   isAnomalySyslog,
+  isRoutineNonIncidentLog,
   parseRadiusTimeoutUser,
   parseHotspotFailedLogin,
 } from '../src/syslogReceiver.js';
@@ -1121,5 +1122,69 @@ describe('Human-in-the-Loop Approval Store & Deterministic Agent Diagnosis', () 
     ]);
     assert.equal(parsedLogs.length, 1);
     assert.ok(parsedLogs[0]?.message.includes('23:31:15'));
+  });
+
+  it('filters routine non-incident logs and keeps Hotspot voucher failures at warning severity', () => {
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['hotspot', 'info', 'debug'],
+        message: '1h763882 (192.168.80.147): login failed: Masa aktif paket anda sudah habis',
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['pppoe', 'ppp', 'error'],
+        message: '<016b>: user JESIKA authentication failed',
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['ipsec', 'error'],
+        message: 'phase1 negotiation failed due to time up 172.16.50.2[500]<=>172.16.50.1[58126]',
+      }),
+      true,
+    );
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['dhcp', 'critical', 'error'],
+        message: 'dhcp-client on vlan3333-BUTIK lost IP address 192.168.22.5 - received NAK from dhcp server 192.168.22.1',
+      }),
+      true,
+    );
+
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['pppoe', 'ppp', 'error'],
+        message: '<0fea>: user "budi_pppoe" authentication failed - radius timeout',
+      }),
+      false,
+    );
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['system', 'error', 'critical'],
+        message: 'login failure for user admin from 185.220.101.42 via ssh',
+      }),
+      false,
+    );
+    assert.equal(
+      isRoutineNonIncidentLog({
+        topics: ['system', 'error', 'critical'],
+        message: 'router was rebooted without proper shutdown',
+      }),
+      false,
+    );
+
+    const parsedHs = parseRouterApiLogs(DEFAULT_ROUTERS[5]!, [
+      {
+        '.id': '*2B',
+        time: '14:10:05',
+        topics: 'hotspot,info,debug',
+        message: '1h763882 (192.168.80.147): login failed: Masa aktif paket anda sudah habis',
+      },
+    ]);
+    assert.equal(parsedHs.length, 1);
+    assert.equal(parsedHs[0]?.severity, 'warning');
   });
 });

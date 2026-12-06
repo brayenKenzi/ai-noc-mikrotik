@@ -107,6 +107,25 @@ export function parseHotspotFailedLogin(entry: Pick<SyslogEntry, 'topics' | 'mes
   return 'unknown';
 }
 
+/**
+ * Identifies routine, single-subscriber or non-incident logs that must not trigger
+ * fleet-wide NOC anomaly alerts (expired Hotspot vouchers, single PPPoE password typos,
+ * idle IPsec phase1 negotiation chatter, and routine DHCP client NAK/renewals).
+ */
+export function isRoutineNonIncidentLog(entry: Pick<SyslogEntry, 'topics' | 'message'>): boolean {
+  if (!isRadiusTimeoutMessage(entry.message) && parseHotspotFailedLogin(entry) !== null) {
+    return true;
+  }
+  const lowerTopics = entry.topics.map((t) => t.toLowerCase());
+  if (lowerTopics.includes('ipsec') || /phase1 negotiation failed|phase2/i.test(entry.message)) {
+    return true;
+  }
+  if (lowerTopics.includes('dhcp') && /received nak|offered|deassigned|assigned/i.test(entry.message)) {
+    return true;
+  }
+  return false;
+}
+
 export function isAnomalySyslog(entry: SyslogEntry): boolean {
   const msg = entry.message.toLowerCase();
   if (isRadiusTimeoutMessage(entry.message)) {

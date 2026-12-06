@@ -170,9 +170,9 @@ export function parseRouterApiLogs(
     let severity: SyslogEntry['severity'] = 'info';
     if (isRadiusTimeoutMessage(message) || rawTopics.includes('critical')) {
       severity = 'critical';
-    } else if (rawTopics.includes('error') || parseHotspotFailedLogin({ topics, message }) !== null) {
+    } else if (rawTopics.includes('error')) {
       severity = 'error';
-    } else if (rawTopics.includes('warning')) {
+    } else if (rawTopics.includes('warning') || parseHotspotFailedLogin({ topics, message }) !== null) {
       severity = 'warning';
     }
 
