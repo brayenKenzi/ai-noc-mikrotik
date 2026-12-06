@@ -450,6 +450,70 @@ export function buildInterfacePingCommand(
   };
 }
 
+export interface LiveRouterPingResult {
+  readonly routerId: string;
+  readonly routerName: string;
+  readonly agentName: string;
+  readonly target: string;
+  readonly resolvedIp: string | null;
+  readonly metric: PingMetric;
+  readonly viaBackup: boolean;
+  readonly error?: string;
+}
+
+async function executeRouterOsPingWithBackup(
+  router: RouterDevice,
+  secret: string,
+  words: readonly string[],
+): Promise<{ readonly rows: Record<string, string>[] | null; readonly viaBackup: boolean; readonly error?: string }> {
+  const runViaHost = async (poolKey: string, host: string) =>
+    sharedRouterOsPool.runTolerant(
+      poolKey,
+      {
+        host,
+        port: router.port,
+        useTls: router.useTls,
+        username: router.readUsername,
+        secret,
+        timeoutMs: 9000,
+      },
+      [words],
+    );
+
+  let outcome;
+  let lastErr: string | undefined;
+  try {
+    [outcome] = await runViaHost(router.id, router.host);
+    if (outcome && !outcome.ok) lastErr = outcome.error;
+  } catch (e) {
+    outcome = undefined;
+    lastErr = e instanceof Error ? e.message : 'Ping gagal';
+  }
+
+  let viaBackup = false;
+  const backupHost = router.backupHost?.trim();
+  if ((!outcome || !outcome.ok) && backupHost && backupHost !== router.host) {
+    try {
+      [outcome] = await runViaHost(`${router.id}:backup`, backupHost);
+      if (outcome?.ok) {
+        viaBackup = true;
+        lastErr = undefined;
+      } else if (outcome?.error) {
+        lastErr = outcome.error;
+      }
+    } catch (e) {
+      outcome = undefined;
+      lastErr = e instanceof Error ? e.message : lastErr;
+    }
+  }
+
+  return {
+    rows: outcome?.ok ? outcome.rows : null,
+    viaBackup,
+    ...(lastErr ? { error: lastErr } : {}),
+  };
+}
+
 /**
  * Executes an ICMP ping FROM INSIDE the MikroTik router out through a specific interface
  * (or the active default WAN route when `interfaceName` is `"auto"` / `"default"` / `"wan"`)
@@ -481,37 +545,8 @@ export async function pollRouterInterfacePing(
     lossCritPct: thresholds.lossCritPct,
   };
 
-  const runViaHost = async (poolKey: string, host: string) =>
-    sharedRouterOsPool.runTolerant(
-      poolKey,
-      {
-        host,
-        port: router.port,
-        useTls: router.useTls,
-        username: router.readUsername,
-        secret,
-        timeoutMs: 9000,
-      },
-      [words],
-    );
-
-  let outcome;
-  try {
-    [outcome] = await runViaHost(router.id, router.host);
-  } catch {
-    outcome = undefined;
-  }
-
-  const backupHost = router.backupHost?.trim();
-  if ((!outcome || !outcome.ok) && backupHost && backupHost !== router.host) {
-    try {
-      [outcome] = await runViaHost(`${router.id}:backup`, backupHost);
-    } catch {
-      outcome = undefined;
-    }
-  }
-
-  if (!outcome || !outcome.ok) {
+  const execRes = await executeRouterOsPingWithBackup(router, secret, words);
+  if (!execRes.rows) {
     return {
       target: cfg.target,
       label,
@@ -524,7 +559,76 @@ export async function pollRouterInterfacePing(
     };
   }
 
-  return parseRouterOsPingRows(outcome.rows, cfg.target, label, effectiveThresholds);
+  return parseRouterOsPingRows(execRes.rows, cfg.target, label, effectiveThresholds);
+}
+
+/**
+ * Runs an on-demand live `/ping` from inside any router to an arbitrary hostname or IPv4 target.
+ */
+export async function runLiveRouterPing(
+  router: RouterDevice,
+  target: string,
+  resolvedSecret: string | undefined,
+  thresholds: PingThresholds,
+  count = 4,
+): Promise<LiveRouterPingResult> {
+  const cleanTarget = target.trim();
+  const safeCount = Math.min(5, Math.max(2, Math.round(count)));
+  const label = `${router.name} → ${cleanTarget}`;
+
+  const downResult = (error: string): LiveRouterPingResult => ({
+    routerId: router.id,
+    routerName: router.name,
+    agentName: router.agentName,
+    target: cleanTarget,
+    resolvedIp: null,
+    viaBackup: false,
+    error,
+    metric: {
+      target: cleanTarget,
+      label,
+      minMs: null,
+      avgMs: null,
+      maxMs: null,
+      packetLossPercent: 100,
+      status: 'down',
+      updatedAt: new Date().toISOString(),
+    },
+  });
+
+  if (!/^[a-zA-Z0-9.-]{1,120}$/.test(cleanTarget) || cleanTarget.startsWith('-')) {
+    return downResult('Target hostname/IP tidak valid');
+  }
+  if (router.simulated) {
+    return downResult('Router masih mode SIMULASI');
+  }
+
+  const secret =
+    (resolvedSecret !== undefined && resolvedSecret !== '' ? resolvedSecret : process.env[router.readSecretEnv]) ?? '';
+  if (!secret) {
+    return downResult('Kredensial read-only router belum tersedia');
+  }
+
+  const execRes = await executeRouterOsPingWithBackup(router, secret, [
+    '/ping',
+    `=address=${cleanTarget}`,
+    `=count=${safeCount}`,
+  ]);
+  if (!execRes.rows) {
+    return downResult(execRes.error ?? 'Gagal menjalankan /ping di router');
+  }
+
+  const resolvedIp = execRes.rows.find((row) => Boolean(row.host?.trim()))?.host?.trim() ?? null;
+  const metric = parseRouterOsPingRows(execRes.rows, cleanTarget, label, thresholds);
+  return {
+    routerId: router.id,
+    routerName: router.name,
+    agentName: router.agentName,
+    target: cleanTarget,
+    resolvedIp,
+    metric,
+    viaBackup: execRes.viaBackup,
+  };
 }
 
 function generateSimulatedTelemetry(router: RouterDevice): RouterTelemetry {

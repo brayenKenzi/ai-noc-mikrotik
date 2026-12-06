@@ -21,6 +21,7 @@ import {
   pollRouterInterfacePing,
   pollRouterTelemetry,
   pollRouterWithLogs,
+  runLiveRouterPing,
   sharedRouterOsPool,
 } from './poller.js';
 import { LinkWatchdogEngine, resolveRouterDutyProfile } from './linkWatchdog.js';
@@ -39,6 +40,7 @@ import {
 import type { RscBackupManager } from './rscBackupManager.js';
 import type { TrafficPatternLearner } from './trafficPatternLearner.js';
 import type { SpvLearningEngine } from './spvLearningEngine.js';
+import { detectLivePingIntent, formatLivePingReply } from './spvLivePingTool.js';
 import { detectNmsChatIntent, type NmsToolSuite } from './nmsTools.js';
 import {
   composeSpvExecutiveReport,
@@ -374,6 +376,25 @@ export class NocOrchestrator {
         reply,
         source: nmsLookup && nmsLookup.items.length > 0 ? 'SPV NOC · MikroTik + ADT NMS OLT' : 'SPV NOC · Live Customer Scanner',
       };
+      if (this.aiBridge) {
+        await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
+      }
+      if (this.aiMemoryStore) {
+        await this.aiMemoryStore.recordConversation(userSource, question, result.reply, result.source);
+      }
+      this.broadcast();
+      return result;
+    }
+
+    // 2b. On-demand Live Ping Tool ("cek koneksi ke fb di lolan" -> executes /ping directly inside router!)
+    const livePingIntent = detectLivePingIntent(question, this.routers, focusRouterId);
+    if (livePingIntent) {
+      const extThresholds = this.getPingThresholds(true);
+      const pingResults = await Promise.all(
+        livePingIntent.routers.map((r) => runLiveRouterPing(r, livePingIntent.target, this.resolveReadSecret(r), extThresholds, 4)),
+      );
+      const reply = formatLivePingReply(livePingIntent, pingResults);
+      const result = { reply, source: 'SPV NOC · Live Ping Tool' };
       if (this.aiBridge) {
         await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
       }
