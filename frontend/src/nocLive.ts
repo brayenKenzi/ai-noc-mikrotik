@@ -154,6 +154,7 @@ export interface LiveAlertSettings {
   sfpRxCritDbm?: number;
   waChatEnabled?: boolean;
   waAllowedSenders?: string[];
+  geminiModel?: string;
   alertCooldownSec: number;
   waTokenConfigured: boolean;
 }

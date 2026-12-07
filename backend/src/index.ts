@@ -95,6 +95,13 @@ const AlertSettingsPatchSchema = z.object({
     )
     .max(50)
     .optional(),
+  geminiModel: z
+    .string()
+    .trim()
+    .min(3)
+    .max(64)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Nama model Gemini tidak valid')
+    .optional(),
   alertCooldownSec: z.number().int().min(60).max(86400).optional(),
 });
 

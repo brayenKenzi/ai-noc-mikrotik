@@ -700,6 +700,9 @@ export default function App() {
           onSearchCustomers={searchCustomers}
           onRunRscBackup={runRscBackupNow}
           onFetchRscPreview={fetchRscPreview}
+          onChangeGeminiModel={async (geminiModel) => {
+            await updateAlertSettings({ geminiModel });
+          }}
           onOpenRouter={(routerId) => {
             setSpvOpen(false);
             cameraApi.current?.focusAgent(routerId);
@@ -2177,6 +2180,7 @@ function SpvNocCommandModal({
   onSearchCustomers,
   onRunRscBackup,
   onFetchRscPreview,
+  onChangeGeminiModel,
   onOpenRouter,
   onClose,
 }: {
@@ -2190,6 +2194,7 @@ function SpvNocCommandModal({
   onSearchCustomers: (query: string) => Promise<LiveCustomerLookupResult>;
   onRunRscBackup: () => Promise<LiveRscBackupSummary>;
   onFetchRscPreview: (fileName: string) => Promise<string>;
+  onChangeGeminiModel: (model: string) => Promise<void>;
   onOpenRouter: (routerId: string) => void;
   onClose: () => void;
 }) {
@@ -2201,7 +2206,9 @@ function SpvNocCommandModal({
   const [newFactTopic, setNewFactTopic] = useState('SOP & Topologi');
   const [busy, setBusy] = useState(false);
   const [waBusy, setWaBusy] = useState(false);
+  const [modelBusy, setModelBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const currentGeminiModel = snapshot.alertSettings?.geminiModel || 'gemini-3-flash-preview';
 
   const sendPrompt = async (text: string, focusRouterId?: string) => {
     const clean = text.trim();
@@ -2281,7 +2288,42 @@ function SpvNocCommandModal({
               <b>{snapshot.alertSettings?.waTarget || '(belum diset)'}</b>
             </small>
           </div>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              aria-label="Pilih Model Gemini SPV"
+              title="Pilih Model Gemini yang digunakan SPV NOC"
+              disabled={modelBusy}
+              value={currentGeminiModel}
+              onChange={async (e) => {
+                const nextModel = e.target.value;
+                setModelBusy(true);
+                setFeedback(null);
+                try {
+                  await onChangeGeminiModel(nextModel);
+                  setFeedback({ ok: true, text: `🧠 Model SPV AI diubah ke ${nextModel}` });
+                } catch (err) {
+                  setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Gagal mengganti model Gemini' });
+                } finally {
+                  setModelBusy(false);
+                }
+              }}
+              style={{
+                padding: '6px 8px',
+                borderRadius: '8px',
+                border: '1px solid #cbd5e1',
+                background: '#f8fafc',
+                color: '#0f172a',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+              }}
+            >
+              <option value="gemini-3-flash-preview">Gemini 3 Flash Preview (Stabil + Tools)</option>
+              <option value="gemini-3.5-flash">Gemini 3.5 Flash (Terbaru)</option>
+              <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Penalaran Dalam)</option>
+              <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Cepat)</option>
+              <option value="gemini-flash-latest">Gemini Flash Latest</option>
+              <option value="gemini-flash-lite-latest">Gemini Flash-Lite Latest</option>
+            </select>
             <button type="button" className="noc-btn-approve" disabled={waBusy} onClick={() => void handleSendWaSummary()}>
               {waBusy ? 'Mengirim…' : '📲 Kirim Rekap ke WA'}
             </button>
@@ -2472,7 +2514,7 @@ function SpvNocCommandModal({
               <input
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder='Tanya SPV NOC atau ajari langsung (ketik "Ingat ya: ...")'
+                placeholder='Ngobrol bebas, cek mangle/route/queue router, ajukan aksi, atau "Ingat ya: ..."'
                 disabled={busy}
               />
               <button type="submit" className="noc-btn-approve" disabled={busy || !question.trim()}>

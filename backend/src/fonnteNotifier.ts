@@ -22,6 +22,7 @@ const DEFAULT_ALERT_SETTINGS: AlertSettings = {
   sfpRxCritDbm: -24,
   waChatEnabled: true,
   waAllowedSenders: [],
+  geminiModel: (process.env.GEMINI_MODEL ?? '').trim() || 'gemini-3-flash-preview',
   alertCooldownSec: 3600, // 60 minutes anti-spam cooldown per incident
 };
 

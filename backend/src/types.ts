@@ -274,6 +274,7 @@ export interface AlertSettings {
   readonly sfpRxCritDbm?: number;
   readonly waChatEnabled?: boolean;
   readonly waAllowedSenders?: readonly string[];
+  readonly geminiModel?: string;
   readonly alertCooldownSec: number;
 }
 

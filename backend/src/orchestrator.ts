@@ -41,6 +41,7 @@ import type { RscBackupManager } from './rscBackupManager.js';
 import type { TrafficPatternLearner } from './trafficPatternLearner.js';
 import type { SpvLearningEngine } from './spvLearningEngine.js';
 import { detectLivePingIntent, formatLivePingReply } from './spvLivePingTool.js';
+import { executeSpvAgentTool } from './spvAgentTools.js';
 import { detectNmsChatIntent, type NmsToolSuite } from './nmsTools.js';
 import {
   composeSpvExecutiveReport,
@@ -301,6 +302,46 @@ export class NocOrchestrator {
     focusRouterId?: string,
     userSource = 'Boss / Admin',
   ): Promise<{ readonly reply: string; readonly source: string }> {
+    const trimmedQ = question.trim();
+
+    // 0. Instant HITL Approval / Rejection via Chat (Web, Telegram, or WhatsApp `.setuju <id>`)
+    const approveMatch = /^(?:setuju|approve)\s+#?([a-zA-Z0-9_-]{4,24})$/i.exec(trimmedQ);
+    if (approveMatch?.[1]) {
+      const ticketId = approveMatch[1];
+      try {
+        const done = await this.approveAndExecute(ticketId, userSource);
+        const reply =
+          done.status === 'EXECUTED'
+            ? `✅ TIKET #${done.id} DISETUJUI & DIEKSEKUSI (${done.routerName}):\n• Aksi: ${done.proposal.previewCommand}\n• Hasil: ${done.executionResult ?? 'Sukses'}`
+            : `⚠ TIKET #${done.id} GAGAL EKSEKUSI (${done.routerName}):\n• Detail: ${done.executionResult ?? 'Gagal'}`;
+        const result = { reply, source: 'SPV NOC · HITL Executor' };
+        if (this.aiBridge) {
+          await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
+        }
+        return result;
+      } catch (err) {
+        const reply = `❌ Tidak bisa menyetujui tiket #${ticketId}: ${err instanceof Error ? err.message : 'Tiket tidak ditemukan'}`;
+        return { reply, source: 'SPV NOC · HITL Guardrail' };
+      }
+    }
+
+    const rejectMatch = /^(?:tolak|reject)\s+#?([a-zA-Z0-9_-]{4,24})$/i.exec(trimmedQ);
+    if (rejectMatch?.[1]) {
+      const ticketId = rejectMatch[1];
+      try {
+        const rej = await this.rejectProposal(ticketId, userSource);
+        const reply = `🛑 TIKET #${rej.id} DITOLAK (${rej.routerName}). Tidak ada perubahan yang dijalankan di router.`;
+        const result = { reply, source: 'SPV NOC · HITL Guardrail' };
+        if (this.aiBridge) {
+          await this.aiBridge.appendConversation('spv-noc', question, result.reply, result.source, userSource);
+        }
+        return result;
+      } catch (err) {
+        const reply = `❌ Gagal menolak tiket #${ticketId}: ${err instanceof Error ? err.message : 'Tiket tidak ditemukan'}`;
+        return { reply, source: 'SPV NOC · HITL Guardrail' };
+      }
+    }
+
     // 1. Instant /backup_rsc trigger from Telegram or Web chat
     if (/^\/backup_rsc\b/i.test(question.trim()) && this.rscBackupManager) {
       const summary = await this.runRscBackupNow();
@@ -410,12 +451,14 @@ export class NocOrchestrator {
     const memoryContext = this.aiMemoryStore?.retrieveRelevantContext(question);
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents);
     const learnedInsights = this.spvLearningEngine?.buildChatKnowledgeContext();
+    const preferredModel = this.fonnteNotifier?.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3-flash-preview';
     const nmsSummary = this.nmsTools?.isConfigured
       ? await this.nmsTools
           .cekGangguanJaringan()
           .then((r) => r.summary)
           .catch(() => null)
       : null;
+    const extThresholds = this.getPingThresholds(true);
     const result = await generateSpvFleetAnswer({
       agents: snapshot.agents,
       externalPings: this.externalPings,
@@ -426,6 +469,17 @@ export class NocOrchestrator {
       patternContext,
       learnedInsights,
       nmsSummary,
+      preferredModel,
+      executeTool: (toolName, toolArgs) =>
+        executeSpvAgentTool(toolName, toolArgs, {
+          routers: this.routers,
+          resolveSecret: (r) => this.resolveReadSecret(r) ?? '',
+          logsByRouter: this.logsMap,
+          approvalStore: this.approvalStore,
+          nocServerIp: this.nocServerIp,
+          pingThresholds: extThresholds,
+          onTicketCreated: () => this.broadcast(),
+        }),
       question,
       focusRouterId,
     });
@@ -487,6 +541,7 @@ export class NocOrchestrator {
     }
     const snapshot = this.buildSnapshot();
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents);
+    const preferredModel = this.fonnteNotifier.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim();
     const summaryText = await composeSpvExecutiveReport({
       agents: snapshot.agents,
       externalPings: this.externalPings,
@@ -494,6 +549,7 @@ export class NocOrchestrator {
       isDailyReport: false,
       patternContext,
       useAiConclusion: true,
+      preferredModel,
     });
     const target = (targetOverride ?? this.fonnteNotifier.getSettings().waTarget).trim();
     const res = await this.fonnteNotifier.sendRaw(target, summaryText);
@@ -846,6 +902,7 @@ export class NocOrchestrator {
     }
     const snapshot = this.buildSnapshot();
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents, now);
+    const preferredModel = this.fonnteNotifier.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim();
     const reportText = await composeSpvExecutiveReport({
       agents: snapshot.agents,
       externalPings: this.externalPings,
@@ -853,6 +910,7 @@ export class NocOrchestrator {
       isDailyReport: true,
       patternContext,
       useAiConclusion: true,
+      preferredModel,
     });
     const target = this.fonnteNotifier.getSettings().waTarget.trim();
     const res = await this.fonnteNotifier.sendRaw(target, reportText);
@@ -890,10 +948,12 @@ export class NocOrchestrator {
 
     const snapshot = this.buildSnapshot();
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents, now);
+    const preferredModel = this.fonnteNotifier?.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim();
     const reportText = await composeSpvProactiveInsightReport({
       findings,
       patternContext,
       useAiConclusion: true,
+      preferredModel,
     });
 
     const waEnabled = Boolean(this.fonnteNotifier?.getSettings().waEnabled && this.fonnteNotifier.isConfigured);
@@ -1036,6 +1096,7 @@ export class NocOrchestrator {
       agents: snapshot.agents,
       topologyLinks: snapshot.topologyLinks,
       patternContext,
+      preferredModel: this.fonnteNotifier.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim(),
     });
 
     const keys = batch.map((b) => b.key);
@@ -1919,7 +1980,7 @@ export class NocOrchestrator {
       role: 'AI Supervisor · Mengontrol Semua Agen & Router',
       linked: true,
       modelLabel: process.env.GEMINI_API_KEY?.trim()
-        ? `Gemini Cloud (${process.env.GEMINI_MODEL?.trim() || 'gemini-flash-lite-latest'})`
+        ? `Gemini Cloud (${alertSettings?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3-flash-preview'})`
         : 'Local Fleet AI',
       lastHeartbeatAt: spvBridge?.lastHeartbeatAt ?? new Date().toISOString(),
       totalRouters: this.routers.length,

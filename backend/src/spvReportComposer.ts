@@ -1,4 +1,4 @@
-import { sanitizePlainAiText } from './antigravityBridge.js';
+import { getGeminiModelCandidates, sanitizePlainAiText } from './antigravityBridge.js';
 import type { ProactiveFinding } from './spvLearningEngine.js';
 import type {
   LiveTopologyLink,
@@ -32,16 +32,15 @@ export interface FleetPatternSnapshot {
   }[];
 }
 
-function getGeminiModelCandidates(): string[] {
-  const configured = process.env.GEMINI_MODEL?.trim();
-  return Array.from(new Set([configured, 'gemini-flash-lite-latest', 'gemini-2.5-flash'].filter((m): m is string => Boolean(m))));
-}
-
-async function askGeminiShortConclusion(systemInstruction: string, jsonPayload: unknown): Promise<string | null> {
+async function askGeminiShortConclusion(
+  systemInstruction: string,
+  jsonPayload: unknown,
+  preferredModel?: string,
+): Promise<string | null> {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (!geminiKey) return null;
 
-  for (const model of getGeminiModelCandidates()) {
+  for (const model of getGeminiModelCandidates(preferredModel)) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
       const resp = await fetch(url, {
@@ -114,6 +113,7 @@ export async function composeSpvExecutiveReport(params: {
   readonly isDailyReport?: boolean;
   readonly patternContext?: FleetPatternSnapshot;
   readonly useAiConclusion?: boolean;
+  readonly preferredModel?: string;
 }): Promise<string> {
   const liveAgents = params.agents.filter((a) => !a.routerConfig.simulated);
   const scope = liveAgents.length > 0 ? liveAgents : params.agents.slice(0, 6);
@@ -172,6 +172,7 @@ export async function composeSpvExecutiveReport(params: {
             .map((s) => ({ port: s.name, rxDbm: s.rxPowerDbm, health: s.health })),
         })),
       },
+      params.preferredModel,
     );
     if (aiText) conclusion = aiText;
   }
@@ -259,8 +260,9 @@ export async function composeSpvVerifiedIncidentReport(params: {
   readonly agents: readonly OfficeAgentView[];
   readonly topologyLinks: readonly LiveTopologyLink[];
   readonly patternContext?: FleetPatternSnapshot;
+  readonly preferredModel?: string;
 }): Promise<string> {
-  const { incidents, failoverNotes = [], topologyLinks, patternContext } = params;
+  const { incidents, failoverNotes = [], topologyLinks, patternContext, preferredModel } = params;
 
   // Deterministic root-cause correlation fallback
   const involvedNames = Array.from(new Set(incidents.map((i) => `${i.routerName} (${i.agentName})`)));
@@ -298,6 +300,7 @@ export async function composeSpvVerifiedIncidentReport(params: {
       })),
       bandwidthPattern: patternContext?.periodLabel ?? null,
     },
+    preferredModel,
   );
   if (aiText) conclusion = aiText;
 
@@ -346,8 +349,9 @@ export async function composeSpvProactiveInsightReport(params: {
   readonly findings: readonly ProactiveFinding[];
   readonly patternContext?: FleetPatternSnapshot;
   readonly useAiConclusion?: boolean;
+  readonly preferredModel?: string;
 }): Promise<string> {
-  const { findings, patternContext, useAiConclusion = true } = params;
+  const { findings, patternContext, useAiConclusion = true, preferredModel } = params;
   const affectedRouters = Array.from(new Set(findings.map((f) => `${f.routerName} (${f.agentName})`)));
 
   let conclusion =
@@ -375,6 +379,7 @@ export async function composeSpvProactiveInsightReport(params: {
         })),
         periodLabel: patternContext?.periodLabel ?? null,
       },
+      preferredModel,
     );
     if (aiText) conclusion = aiText;
   }

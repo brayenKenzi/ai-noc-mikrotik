@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isRadiusTimeoutMessage, parseHotspotFailedLogin, parseRadiusTimeoutUser } from './syslogReceiver.js';
 import { detectTeachingFact, type StoredMemoryTurn } from './aiMemoryStore.js';
 import type { SpvLearnedKnowledgeContext } from './spvLearningEngine.js';
+import { SPV_GEMINI_TOOL_DECLARATIONS } from './spvAgentTools.js';
 import type {
   AiBridgeState,
   AiChatMessage,
@@ -209,13 +210,13 @@ export function sanitizePlainAiText(raw: string): string {
     .trim();
 }
 
-export function getGeminiModelCandidates(): readonly string[] {
-  const configured = process.env.GEMINI_MODEL?.trim();
+export function getGeminiModelCandidates(preferredModel?: string): readonly string[] {
+  const configured = preferredModel?.trim() || process.env.GEMINI_MODEL?.trim();
   const candidates = [
-    configured || 'gemini-flash-lite-latest',
-    'gemini-flash-lite-latest',
+    configured || 'gemini-3-flash-preview',
     'gemini-3-flash-preview',
-    'gemini-flash-latest',
+    'gemini-3.1-flash-lite',
+    'gemini-flash-lite-latest',
   ];
   return Array.from(new Set(candidates.filter(Boolean)));
 }
@@ -530,6 +531,8 @@ export async function generateSpvFleetAnswer(options: {
   readonly patternContext?: FleetPatternSnapshot;
   readonly learnedInsights?: SpvLearnedKnowledgeContext;
   readonly nmsSummary?: NmsNetworkHealthSummary | null;
+  readonly preferredModel?: string;
+  readonly executeTool?: (name: string, args: Readonly<Record<string, unknown>>) => Promise<unknown>;
   readonly question: string;
   readonly focusRouterId?: string;
 }): Promise<{ readonly reply: string; readonly source: string }> {
@@ -543,6 +546,8 @@ export async function generateSpvFleetAnswer(options: {
     patternContext,
     learnedInsights,
     nmsSummary,
+    preferredModel,
+    executeTool,
     question,
     focusRouterId,
   } = options;
@@ -666,52 +671,107 @@ export async function generateSpvFleetAnswer(options: {
   };
 
   const systemPrompt = [
-    `Kamu adalah SPV NOC, 1 AI Supervisor NOC terpusat yang mengawasi seluruh agen NOC dan terhubung ke SEMUA router MikroTik di Cafe Datacenter NOC.`,
-    `Jawab pertanyaan owner/admin dalam Bahasa Indonesia secara tegas, ramah, cerdas, ringkas, rapi, dan 100% berbasis data live JSON seluruh router berikut.`,
-    `Aturan wajib:`,
-    `1. Prioritaskan data router berstatus mode LIVE saat melaporkan angka nyata, dan sebutkan dengan jelas jika suatu router masih mode SIMULASI.`,
-    `2. Bedakan jelas antara PPPoE Aktif, Mass-Disconnect PPPoE (OLT/FO putus), Hotspot Aktif, Host Hotspot, DHCP Lease, dan Gagal Login Hotspot.`,
-    `3. Gunakan fiberTopologyMap untuk menjelaskan rute kabel FO antar perangkat (dari port mana ke router mana & status live Mbps-nya).`,
-    `4. Gunakan longTermMemory (learnedFactsFromAdmin dan relevantPastChats) agar kamu mengingat semua pelajaran, SOP, dan diskusi lama dengan admin. Jika justTaughtNewFact terisi, konfirmasi bahwa ilmu/info baru itu sudah tersimpan permanen di memori SPV NOC.`,
-    `5. Gunakan bandwidthUsagePatterns & autonomousLearnedKnowledge (termasuk cmkTrafficProfile untuk uplink CMK 500M) untuk memahami pola pemakaian bandwidth, baseline CPU/RAM/Ping per jam, pergeseran redaman SFP (dB drift), dan temuan proaktif jangka panjang.`,
-    `6. Selalu sebutkan NAMA ROUTER dan NAMA AGEN penjaga terbarunya persis sesuai field routerName dan agentOperator di JSON.`,
-    `7. Susun jawaban secara SANGAT RAPI, terstruktur per bagian dengan garis pemisah bersih bila perlu, enak dilihat di layar HP, dan tutup laporan dengan bagian KESIMPULAN ANALISA SPV AI.`,
-    `8. JANGAN PERNAH mengarang angka di luar JSON.`,
-    `9. FORMAT WAJIB TANPA MARKDOWN: DILARANG KERAS memakai tanda bintang (* atau **), pagar (#), atau backtick (\`). Gunakan HURUF KAPITAL untuk judul bagian dan simbol • untuk poin.`,
+    `Kamu adalah SPV NOC, Senior Network Engineer & AI Supervisor untuk ISP MikroTik (MomoNet).`,
+    `Kamu BISA diajak mengobrol bebas, berdiskusi teknis (RouterOS v6/v7, HTB/FQ-CoDel/SFQ/PCQ, Mangle, PCC Load Balance, BGP, OLT/FTTH, hitung CIR/MIR, buat skrip CLI MikroTik siap paste), DAN kamu punya akses Tools langsung ke seluruh router MikroTik live!`,
+    `Aturan penting:`,
+    `1. SESUAIKAN GAYA JAWABAN dengan pertanyaan: jika Boss bertanya laporan ringkas gunakan format terstruktur rapi; jika Boss mengajak diskusi teknis atau minta saran/skrip, jawab luwes, cerdas, dan langsung ke solusi seperti rekan engineer senior.`,
+    `2. GUNAKAN TOOLS (inspect_router_queues, inspect_router_routes, inspect_router_firewall, run_live_ping, lookup_customer) setiap kali Boss meminta memeriksa queue, route, mangle/firewall/address-list, atau koneksi spesifik di suatu router agar analisis berbasis kondisi ASLI saat ini, bukan tebakan.`,
+    `3. KEAMANAN MUTLAK (HITL): Jika Boss menyuruh mengubah/eksekusi di router (reset PPPoE, aktifkan port, pindah route backup, blokir IP penyerang), gunakan tool propose_router_action untuk membuat Tiket Approval PENDING. JANGAN PERNAH mengklaim aksi sudah dieksekusi sebelum Boss menekan Approve atau membalas SETUJU <ticketId>.`,
+    `4. Prioritaskan data router mode LIVE; bedakan jelas PPPoE Aktif, Mass-Disconnect PPPoE, Hotspot Aktif, dan Host Hotspot; gunakan fiberTopologyMap, longTermMemory, bandwidthUsagePatterns, dan autonomousLearnedKnowledge (termasuk cmkTrafficProfile 500M).`,
+    `5. Sebutkan NAMA ROUTER dan NAMA AGEN sesuai JSON, jangan mengarang angka/rule di luar hasil JSON atau hasil tool.`,
+    `6. FORMAT TANPA MARKDOWN: Hindari tanda bintang (* atau **) atau pagar (#) sebagai heading markdown; gunakan HURUF KAPITAL untuk judul bagian dan • untuk poin. Untuk perintah MikroTik boleh tulis langsung baris per baris yang bersih.`,
   ].join('\n');
+
+  interface GeminiPart {
+    text?: string;
+    thought?: boolean;
+    functionCall?: { name?: string; args?: Record<string, unknown> };
+    [key: string]: unknown;
+  }
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
-    for (const model of getGeminiModelCandidates()) {
+    for (const model of getGeminiModelCandidates(preferredModel)) {
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(18_000),
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [
+        const contents: { role: string; parts: unknown[] }[] = [
+          {
+            role: 'user',
+            parts: [
               {
-                role: 'user',
-                parts: [
-                  {
-                    text: `Data Live Seluruh Fleet MikroTik (JSON):\n${JSON.stringify(fleetContext)}\n\nPertanyaan Owner/Admin: ${question}`,
-                  },
-                ],
+                text: `Data Live Seluruh Fleet MikroTik (JSON):\n${JSON.stringify(fleetContext)}\n\nPesan / Perintah Owner (Boss): ${question}`,
               },
             ],
-            generationConfig: { temperature: 0.2 },
-          }),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as {
-            candidates?: { content?: { parts?: { text?: string }[] } }[];
+          },
+        ];
+
+        for (let step = 0; step < 4; step++) {
+          const bodyPayload: Record<string, unknown> = {
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: { temperature: 0.35 },
           };
-          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (executeTool) {
+            bodyPayload.tools = [{ functionDeclarations: SPV_GEMINI_TOOL_DECLARATIONS }];
+          }
+
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(22_000),
+            body: JSON.stringify(bodyPayload),
+          });
+          if (!resp.ok) break;
+
+          const data = (await resp.json()) as {
+            candidates?: { content?: { role?: string; parts?: GeminiPart[] } }[];
+          };
+          const candidateContent = data.candidates?.[0]?.content;
+          const parts = candidateContent?.parts ?? [];
+          if (parts.length === 0) break;
+
+          const fnCalls = parts.filter((p) => p.functionCall && typeof p.functionCall.name === 'string');
+          if (fnCalls.length > 0 && executeTool && step < 3) {
+            contents.push({ role: candidateContent?.role || 'model', parts });
+            const toolResults = await Promise.all(
+              fnCalls.map(async (fc) => {
+                const fnName = fc.functionCall!.name!;
+                const fnArgs =
+                  fc.functionCall!.args && typeof fc.functionCall!.args === 'object'
+                    ? fc.functionCall!.args
+                    : {};
+                try {
+                  const result = await executeTool(fnName, fnArgs);
+                  return { name: fnName, result };
+                } catch (err) {
+                  return {
+                    name: fnName,
+                    result: { error: err instanceof Error ? err.message : 'Eksekusi tool gagal' },
+                  };
+                }
+              }),
+            );
+            contents.push({
+              role: 'user',
+              parts: toolResults.map((tr) => ({
+                functionResponse: {
+                  name: tr.name,
+                  response: { result: tr.result },
+                },
+              })),
+            });
+            continue;
+          }
+
+          const text = parts
+            .filter((p) => !p.thought && typeof p.text === 'string')
+            .map((p) => p.text!)
+            .join('\n')
+            .trim();
           if (text) {
             return { reply: sanitizePlainAiText(text), source: `SPV NOC · Gemini AI (${model})` };
           }
+          break;
         }
       } catch {
         // Fallback to next Gemini model
