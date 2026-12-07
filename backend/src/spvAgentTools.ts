@@ -1,4 +1,5 @@
 import { searchCustomersAcrossFleet } from './customerLookup.js';
+import { runDnsLookup, runRouterTraceroute, runWhoisIpLookup } from './nocDiagnostics.js';
 import { validateAndBuildPlaybook } from './playbooks.js';
 import {
   runLiveRouterPing,
@@ -90,6 +91,120 @@ export const SPV_GEMINI_TOOL_DECLARATIONS = [
         },
       },
       required: ['router', 'target'],
+    },
+  },
+  {
+    name: 'run_traceroute',
+    description:
+      'Jalankan /tool/traceroute langsung dari dalam router MikroTik tertentu ke IP/domain tujuan untuk melacak hop jalur internet, ISP upstream, atau titik putus/lonjakan latensi.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router sumber traceroute (contoh: core, ccr, lolan, bango, kotobangon).',
+        },
+        target: {
+          type: 'STRING',
+          description: 'IPv4 atau domain tujuan traceroute (contoh: 1.1.1.1, 8.8.8.8, tiktok.com, facebook.com).',
+        },
+        maxHops: {
+          type: 'NUMBER',
+          description: 'Opsional batas maksimal hop (1-20, default 15).',
+        },
+      },
+      required: ['router', 'target'],
+    },
+  },
+  {
+    name: 'whois_ip_lookup',
+    description:
+      'Lookup informasi WHOIS/ASN/ISP/Negara/Kota/Reverse-PTR untuk alamat IP publik atau domain tertentu (berguna untuk identifikasi server TikTok/FB/CDN, penyerang, atau hop ISP upstream).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target: {
+          type: 'STRING',
+          description: 'Alamat IPv4 publik atau nama domain (contoh: 36.64.254.137, 1.1.1.1, tiktok.com).',
+        },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'dns_lookup',
+    description:
+      'Resolve record DNS lengkap (A, AAAA, CNAME, NS, MX, TXT) untuk sebuah nama domain untuk mengecek IP CDN, propagasi DNS, atau domain server.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        domain: {
+          type: 'STRING',
+          description: 'Nama domain (contoh: tiktok.com, facebook.com, api.momonet.id).',
+        },
+      },
+      required: ['domain'],
+    },
+  },
+  {
+    name: 'inspect_router_interfaces',
+    description:
+      'Inspeksi daftar interface MikroTik beserta status running/disabled, tx/rx drop, tx/rx error, link-downs, last-link-up-time, dan comment.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router target.',
+        },
+        filter: {
+          type: 'STRING',
+          description: 'Opsional kata kunci filter nama interface atau comment (misalnya sfp, vlan, ether1, PIT).',
+        },
+      },
+      required: ['router'],
+    },
+  },
+  {
+    name: 'inspect_router_arp_dhcp',
+    description:
+      'Cari entri IP ARP dan DHCP Server Lease di dalam satu router MikroTik berdasarkan IP, MAC address, hostname, interface, atau comment.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router target.',
+        },
+        query: {
+          type: 'STRING',
+          description: 'Potongan IP, MAC address, hostname, interface, atau comment (kosongkan untuk ringkasan 15 entri terbaru).',
+        },
+      },
+      required: ['router'],
+    },
+  },
+  {
+    name: 'inspect_router_logs',
+    description:
+      'Baca log sistem langsung (/log/print) dari satu router MikroTik dengan filter kata kunci opsional (pppoe, radius, link, script, dhcp, dll).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router target.',
+        },
+        keyword: {
+          type: 'STRING',
+          description: 'Opsional kata kunci filter pesan/topics log.',
+        },
+        limit: {
+          type: 'NUMBER',
+          description: 'Opsional jumlah log terbaru (1-40, default 20).',
+        },
+      },
+      required: ['router'],
     },
   },
   {
@@ -239,6 +354,26 @@ export async function executeSpvAgentTool(
     };
   }
 
+  if (name === 'whois_ip_lookup') {
+    const target = asString(rawArgs.target);
+    if (!target) return { error: 'Target IP atau domain wajib diisi.' };
+    try {
+      return await runWhoisIpLookup(target);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'Gagal menjalankan WHOIS IP lookup.' };
+    }
+  }
+
+  if (name === 'dns_lookup') {
+    const domain = asString(rawArgs.domain);
+    if (!domain) return { error: 'Nama domain wajib diisi.' };
+    try {
+      return await runDnsLookup(domain);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'Gagal menjalankan DNS lookup.' };
+    }
+  }
+
   const routerQuery = asString(rawArgs.router);
   const router = resolveRouterByQuery(routerQuery, deps.routers);
   if (!router) {
@@ -250,6 +385,109 @@ export async function executeSpvAgentTool(
     if (!target) return { error: 'Target ping wajib diisi.' };
     const res = await runLiveRouterPing(router, target, deps.resolveSecret(router), deps.pingThresholds, 4);
     return res;
+  }
+
+  if (name === 'run_traceroute') {
+    const target = asString(rawArgs.target);
+    if (!target) return { error: 'Target traceroute wajib diisi.' };
+    const maxHopsRaw = typeof rawArgs.maxHops === 'number' ? rawArgs.maxHops : Number(rawArgs.maxHops);
+    const maxHops = Number.isFinite(maxHopsRaw) && maxHopsRaw > 0 ? maxHopsRaw : 15;
+    try {
+      return await runRouterTraceroute(router, deps.resolveSecret(router), target, maxHops);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'Gagal menjalankan traceroute di router.' };
+    }
+  }
+
+  if (name === 'inspect_router_interfaces') {
+    const filterQ = asString(rawArgs.filter).toLowerCase();
+    const [rows] = await queryRouterCommands(router, deps.resolveSecret(router), [['/interface/print']]);
+    const filtered = (rows ?? []).filter((r) => {
+      if (!filterQ) return true;
+      const hay = `${r.name ?? ''} ${r.comment ?? ''} ${r.type ?? ''}`.toLowerCase();
+      return hay.includes(filterQ);
+    });
+    return {
+      router: router.name,
+      totalMatched: filtered.length,
+      interfaces: filtered.slice(0, 30).map((r) => ({
+        name: r.name,
+        type: r.type ?? null,
+        running: r.running === 'true',
+        disabled: r.disabled === 'true',
+        txDrop: r['tx-drop'] ?? '0',
+        rxDrop: r['rx-drop'] ?? '0',
+        txError: r['tx-error'] ?? '0',
+        rxError: r['rx-error'] ?? '0',
+        linkDowns: r['link-downs'] ?? '0',
+        lastLinkUpTime: r['last-link-up-time'] ?? null,
+        comment: r.comment ?? null,
+      })),
+    };
+  }
+
+  if (name === 'inspect_router_arp_dhcp') {
+    const query = asString(rawArgs.query).toLowerCase();
+    const [arpRows, dhcpRows] = await queryRouterCommands(router, deps.resolveSecret(router), [
+      ['/ip/arp/print'],
+      ['/ip/dhcp-server/lease/print'],
+    ]);
+    const matchArp = (arpRows ?? []).filter((r) => {
+      if (!query) return true;
+      const hay = `${r.address ?? ''} ${r['mac-address'] ?? ''} ${r.interface ?? ''} ${r.comment ?? ''}`.toLowerCase();
+      return hay.includes(query);
+    });
+    const matchDhcp = (dhcpRows ?? []).filter((r) => {
+      if (!query) return true;
+      const hay = `${r.address ?? ''} ${r['mac-address'] ?? ''} ${r['host-name'] ?? ''} ${r.server ?? ''} ${r.comment ?? ''}`.toLowerCase();
+      return hay.includes(query);
+    });
+    return {
+      router: router.name,
+      query: query || '(semua)',
+      arpMatchedCount: matchArp.length,
+      dhcpMatchedCount: matchDhcp.length,
+      arpEntries: matchArp.slice(0, 15).map((r) => ({
+        address: r.address,
+        mac: r['mac-address'],
+        interface: r.interface,
+        dynamic: r.dynamic === 'true',
+        complete: r.complete === 'true',
+        comment: r.comment ?? null,
+      })),
+      dhcpLeases: matchDhcp.slice(0, 15).map((r) => ({
+        address: r.address,
+        mac: r['mac-address'],
+        hostName: r['host-name'] ?? null,
+        server: r.server ?? null,
+        status: r.status ?? null,
+        expiresAfter: r['expires-after'] ?? null,
+        comment: r.comment ?? null,
+      })),
+    };
+  }
+
+  if (name === 'inspect_router_logs') {
+    const keyword = asString(rawArgs.keyword).toLowerCase();
+    const rawLimit = typeof rawArgs.limit === 'number' ? rawArgs.limit : Number(rawArgs.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.max(Math.round(rawLimit), 1), 40) : 20;
+    const [rows] = await queryRouterCommands(router, deps.resolveSecret(router), [['/log/print']]);
+    const matched = (rows ?? []).filter((r) => {
+      if (!keyword) return true;
+      const hay = `${r.topics ?? ''} ${r.message ?? ''}`.toLowerCase();
+      return hay.includes(keyword);
+    });
+    const newest = matched.slice(-limit).reverse();
+    return {
+      router: router.name,
+      keyword: keyword || null,
+      totalMatched: matched.length,
+      logs: newest.map((r) => ({
+        time: r.time ?? '',
+        topics: r.topics ?? '',
+        message: r.message ?? '',
+      })),
+    };
   }
 
   if (name === 'inspect_router_queues') {

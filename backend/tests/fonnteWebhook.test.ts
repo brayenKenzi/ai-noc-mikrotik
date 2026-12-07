@@ -24,6 +24,13 @@ describe('Fonnte 2-Way WhatsApp Webhook (Dot Prefix & Sender Whitelist)', () => 
     assert.equal(parseDotPrefixedWaMessage('.cek budi_01')?.prompt, '/cek budi_01');
     assert.equal(parseDotPrefixedWaMessage('.olt')?.prompt, '/olt');
     assert.equal(parseDotPrefixedWaMessage('.wifi budi')?.prompt, '/wifi budi');
+    assert.equal(parseDotPrefixedWaMessage('/status')?.isMenuHelp, false);
+    assert.ok(parseDotPrefixedWaMessage('/status')?.prompt.includes('laporan ringkas'));
+    assert.equal(parseDotPrefixedWaMessage('SETUJU abc12345')?.prompt, 'SETUJU abc12345');
+    assert.equal(parseDotPrefixedWaMessage('TOLAK abc12345')?.prompt, 'TOLAK abc12345');
+    assert.ok(parseDotPrefixedWaMessage('.tracert 1.1.1.1 dari core')?.prompt.includes('traceroute 1.1.1.1 dari core'));
+    assert.ok(parseDotPrefixedWaMessage('.whois 1.1.1.1')?.prompt.includes('WHOIS'));
+    assert.ok(parseDotPrefixedWaMessage('.dns tiktok.com')?.prompt.includes('DNS lookup'));
     assert.equal(parseDotPrefixedWaMessage('.gimana kondisi jaringan sekarang?')?.prompt, 'gimana kondisi jaringan sekarang?');
 
     // 3. Whitelist matching

@@ -233,7 +233,10 @@ export class FonnteWhatsappNotifier {
     }
     try {
       const cleanTarget = target.trim();
-      const cleanMessage = sanitizePlainAiText(message);
+      let cleanMessage = sanitizePlainAiText(message);
+      if (cleanMessage.length > 3900) {
+        cleanMessage = `${cleanMessage.slice(0, 3830).trimEnd()}\n\n...(terpotong, lihat detail lengkap di Web Dashboard)`;
+      }
       const form = new URLSearchParams();
       form.set('target', cleanTarget);
       form.set('message', cleanMessage);
@@ -250,6 +253,7 @@ export class FonnteWhatsappNotifier {
           Authorization: this.token,
           'Content-Type': 'application/x-www-form-urlencoded',
         },
+        signal: AbortSignal.timeout(15_000),
         body: form.toString(),
       });
       const data = (await resp.json().catch(() => ({}))) as { status?: boolean; reason?: string; detail?: string };

@@ -29,7 +29,14 @@ describe('SPV Gemini Agent Tools, Model Selector & HITL Proposals', () => {
   });
 
   it('resolves natural Indonesian site names cleanly and exposes tool declarations', () => {
-    assert.ok(SPV_GEMINI_TOOL_DECLARATIONS.length >= 6);
+    assert.ok(SPV_GEMINI_TOOL_DECLARATIONS.length >= 12);
+    const toolNames = SPV_GEMINI_TOOL_DECLARATIONS.map((t) => t.name);
+    assert.ok(toolNames.includes('run_traceroute'));
+    assert.ok(toolNames.includes('whois_ip_lookup'));
+    assert.ok(toolNames.includes('dns_lookup'));
+    assert.ok(toolNames.includes('inspect_router_interfaces'));
+    assert.ok(toolNames.includes('inspect_router_arp_dhcp'));
+    assert.ok(toolNames.includes('inspect_router_logs'));
     assert.equal(resolveRouterByQuery('lolan', liveFleet)?.id, 'rb750-dn-lolan');
     assert.equal(resolveRouterByQuery('bango', liveFleet)?.id, 'rb750-dn-bangomolunow');
     assert.equal(resolveRouterByQuery('kotobangon', liveFleet)?.id, 'rb750-qairen');

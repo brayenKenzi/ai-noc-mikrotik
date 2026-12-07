@@ -62,16 +62,26 @@ export function isWaSenderWhitelisted(
 }
 
 /**
- * Parses a dot-prefixed WhatsApp message (`.status`, `.cek budi`, `.olt`, `.bagaimana kondisi router?`).
- * Returns null if the message does NOT start with `.` or is an ellipsis like `...`.
+ * Parses a WhatsApp command message starting with `.` (`.status`, `.cek budi`, `.tracert 1.1.1.1 dari core`),
+ * `/` (`/status`, `/olt`, `/tracert ...`), or a 2-step HITL confirmation (`SETUJU <id>` / `TOLAK <id>`).
+ * Returns null for casual chat without command prefix so group/personal chats are not spammed.
  */
 export function parseDotPrefixedWaMessage(rawMessage: string): ParsedWaCommand | null {
   const trimmed = rawMessage.trim();
-  if (!trimmed.startsWith('.')) return null;
+  if (!trimmed) return null;
+
+  // Allow direct HITL approval replies (`SETUJU <ticketId>` / `TOLAK <ticketId>`) without needing a dot
+  if (/^(setuju|tolak)\s+[a-zA-Z0-9_-]{4,}$/i.test(trimmed)) {
+    return { prompt: trimmed, isMenuHelp: false };
+  }
+
+  const startsWithDot = trimmed.startsWith('.');
+  const startsWithSlash = trimmed.startsWith('/');
+  if (!startsWithDot && !startsWithSlash) return null;
 
   // Ignore ellipses like "..", "...", ". ."
   const body = trimmed.slice(1).trim();
-  if (!body || body.startsWith('.')) return null;
+  if (!body || body.startsWith('.') || body.startsWith('/')) return null;
 
   if (/^(menu|help|bantuan|perintah)$/i.test(body)) {
     return { prompt: '', isMenuHelp: true };
@@ -129,6 +139,17 @@ export function parseDotPrefixedWaMessage(rawMessage: string): ParsedWaCommand |
     return { prompt: `/${body}`, isMenuHelp: false };
   }
 
+  // Natural-language NOC equipment shortcuts (.tracert, .whois, .dns) map directly into clean SPV prompts
+  if (/^tracert\s+/i.test(body)) {
+    return { prompt: `Jalankan traceroute ${body.replace(/^tracert\s+/i, '').trim()}`, isMenuHelp: false };
+  }
+  if (/^whois\s+/i.test(body)) {
+    return { prompt: `Cek WHOIS dan ASN IP untuk ${body.replace(/^whois\s+/i, '').trim()}`, isMenuHelp: false };
+  }
+  if (/^dns\s+/i.test(body)) {
+    return { prompt: `Cek DNS lookup lengkap untuk domain ${body.replace(/^dns\s+/i, '').trim()}`, isMenuHelp: false };
+  }
+
   // Free natural-language question to SPV NOC AI (with leading dot stripped)
   return { prompt: body, isMenuHelp: false };
 }
@@ -146,9 +167,13 @@ export function buildWaSpvMenuText(): string {
     `• .wifi <nama/mac> — Cek SSID & perangkat Wi-Fi modem (GenieACS)`,
     `• .sfp — Cek redaman optik SFP (dBm) semua CRS Backbone`,
     `• .ping — Cek ping semua router, VLAN & internet`,
+    `• .tracert <target> dari <router> — Traceroute hop internet dari router`,
+    `• .whois <ip/domain> — Cek WHOIS, ASN, ISP & lokasi IP`,
+    `• .dns <domain> — Cek record DNS (A/AAAA/CNAME/NS/MX)`,
     `• .topologi — Cek jalur kabel fiber manual`,
     `• .reboot_modem <nama/mac> — Reboot ONU (konfirmasi .konfirmasi <ID>)`,
     `• .ubah_wifi <user> | <ssid> | <pass> — Ubah Wi-Fi (konfirmasi 2 langkah)`,
+    `• SETUJU <ID> / TOLAK <ID> — Approve/tolak tiket perubahan MikroTik`,
     `• .backup_rsc — Backup .rsc semua MikroTik ke folder mikrotik-rsc/`,
     `• .ingat <info> — Ajari fakta/SOP baru permanen ke SPV NOC`,
     ``,
@@ -204,9 +229,10 @@ export class FonnteWebhookProcessor {
       return { accepted: false, reason: 'self_loop_ignored' };
     }
 
-    // Prefix `.` trigger check BEFORE whitelist so non-command chats are ignored instantly
+    // Prefix `.` / `/` / HITL trigger check BEFORE whitelist so non-command chats are ignored instantly
     const parsed = parseDotPrefixedWaMessage(rawMsg);
     if (!parsed) {
+      console.log(`[FonnteWebhook] ignored no_command_prefix sender=${sender} preview=${JSON.stringify(rawMsg.slice(0, 24))}`);
       return { accepted: false, reason: 'no_dot_prefix' };
     }
 
@@ -238,6 +264,8 @@ export class FonnteWebhookProcessor {
             | undefined;
           if (sendRes && sendRes.ok === false) {
             console.warn(`[FonnteWebhook] reply failed target=${sender}: ${sendRes.detail ?? 'unknown'}`);
+          } else {
+            console.log(`[FonnteWebhook] replied menu target=${sender}`);
           }
           return;
         }
@@ -248,6 +276,8 @@ export class FonnteWebhookProcessor {
           | undefined;
         if (sendRes && sendRes.ok === false) {
           console.warn(`[FonnteWebhook] reply failed target=${sender}: ${sendRes.detail ?? 'unknown'}`);
+        } else {
+          console.log(`[FonnteWebhook] replied ok target=${sender} source=${res.source}`);
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'Gagal memproses permintaan SPV NOC';
