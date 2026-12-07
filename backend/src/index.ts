@@ -147,7 +147,7 @@ const InterfacePingConfigSchema = z
       .trim()
       .min(1)
       .max(128)
-      .regex(/^[a-zA-Z0-9._:-]+$/, 'Target IP/host ping tidak valid'),
+      .regex(/^[a-zA-Z0-9._:,\s-]+$/, 'Target IP/host ping tidak valid'),
     warnMs: z.number().int().min(5).max(2000).optional(),
     critMs: z.number().int().min(10).max(5000).optional(),
   })

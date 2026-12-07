@@ -514,10 +514,29 @@ async function executeRouterOsPingWithBackup(
   };
 }
 
+export function resolveInterfacePingTargets(rawTarget: string): readonly string[] {
+  const parts = rawTarget
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && /^[a-zA-Z0-9._:-]+$/.test(t) && !t.startsWith('-'));
+  const unique = Array.from(new Set(parts)).slice(0, 3);
+  if (unique.length === 1) {
+    const only = unique[0]!;
+    if (only === '1.1.1.1' || only === '1.0.0.1') {
+      return [only, '8.8.8.8'];
+    }
+    if (only === '8.8.8.8' || only === '8.8.4.4') {
+      return [only, '1.1.1.1'];
+    }
+  }
+  return unique;
+}
+
 /**
  * Executes an ICMP ping FROM INSIDE the MikroTik router out through a specific interface
  * (or the active default WAN route when `interfaceName` is `"auto"` / `"default"` / `"wan"`)
- * using the existing persistent 1x-login session pool (zero repeated logins!).
+ * with automatic comparator fallback (`1.1.1.1` <-> `8.8.8.8` or comma-separated list)
+ * so single-provider routing quirks never trigger false RTO alarms.
  */
 export async function pollRouterInterfacePing(
   router: RouterDevice,
@@ -529,37 +548,60 @@ export async function pollRouterInterfacePing(
   const cfg = profile.interfacePing;
   if (!cfg || !cfg.interfaceName.trim() || !cfg.target.trim()) return null;
 
-  // Validate interface & target defensively before sending to RouterOS API
-  if (!/^[a-zA-Z0-9._:/\s-]+$/.test(cfg.interfaceName) || !/^[a-zA-Z0-9._:-]+$/.test(cfg.target)) {
+  if (!/^[a-zA-Z0-9._:/\s-]+$/.test(cfg.interfaceName)) {
     return null;
   }
+
+  const targets = resolveInterfacePingTargets(cfg.target);
+  if (targets.length === 0) return null;
 
   const secret =
     (resolvedSecret !== undefined && resolvedSecret !== '' ? resolvedSecret : process.env[router.readSecretEnv]) ?? '';
   if (!secret) return null;
 
-  const { words, label } = buildInterfacePingCommand(cfg.interfaceName, cfg.target);
   const effectiveThresholds: PingThresholds = {
     warnMs: cfg.warnMs ?? thresholds.warnMs,
     critMs: cfg.critMs ?? thresholds.critMs,
     lossCritPct: thresholds.lossCritPct,
   };
 
-  const execRes = await executeRouterOsPingWithBackup(router, secret, words);
-  if (!execRes.rows) {
-    return {
-      target: cfg.target,
-      label,
-      minMs: null,
-      avgMs: null,
-      maxMs: null,
-      packetLossPercent: 100,
-      status: 'down',
-      updatedAt: new Date().toISOString(),
-    };
+  const pingOneTarget = async (target: string): Promise<PingMetric> => {
+    const { words, label } = buildInterfacePingCommand(cfg.interfaceName, target);
+    const execRes = await executeRouterOsPingWithBackup(router, secret, words);
+    if (!execRes.rows) {
+      return {
+        target,
+        label,
+        minMs: null,
+        avgMs: null,
+        maxMs: null,
+        packetLossPercent: 100,
+        status: 'down',
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return parseRouterOsPingRows(execRes.rows, target, label, effectiveThresholds);
+  };
+
+  const primaryMetric = await pingOneTarget(targets[0]!);
+  if (primaryMetric.status === 'ok' || primaryMetric.status === 'high' || targets.length === 1) {
+    return primaryMetric;
   }
 
-  return parseRouterOsPingRows(execRes.rows, cfg.target, label, effectiveThresholds);
+  // Primary target failed or went critical: verify with comparator target(s) before declaring outage!
+  for (const altTarget of targets.slice(1)) {
+    const altMetric = await pingOneTarget(altTarget);
+    if (altMetric.status === 'ok' || altMetric.status === 'high') {
+      return altMetric;
+    }
+  }
+
+  const prefix = /^(auto|default|wan)$/i.test(cfg.interfaceName.trim()) ? 'Internet' : cfg.interfaceName.trim();
+  return {
+    ...primaryMetric,
+    target: targets.join(' & '),
+    label: `${prefix} → ${targets.join(' & ')}`,
+  };
 }
 
 /**

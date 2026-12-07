@@ -58,6 +58,7 @@ import {
   isDynamicSubscriberInterface,
   parseRouterApiLogs,
   buildInterfacePingCommand,
+  resolveInterfacePingTargets,
 } from '../src/poller.js';
 import { NocOrchestrator } from '../src/orchestrator.js';
 import { SecretVault } from '../src/secretVault.js';
@@ -1197,5 +1198,12 @@ describe('Human-in-the-Loop Approval Store & Deterministic Agent Diagnosis', () 
     const vlanCmd = buildInterfacePingCommand('vlan2000-CMK', '1.1.1.1');
     assert.deepEqual(vlanCmd.words, ['/ping', '=address=1.1.1.1', '=interface=vlan2000-CMK', '=count=4']);
     assert.equal(vlanCmd.label, 'vlan2000-CMK → 1.1.1.1');
+  });
+
+  it('resolves multi-target interfacePing lists and auto-adds comparator targets safely', () => {
+    assert.deepEqual(resolveInterfacePingTargets('1.1.1.1'), ['1.1.1.1', '8.8.8.8']);
+    assert.deepEqual(resolveInterfacePingTargets('8.8.8.8'), ['8.8.8.8', '1.1.1.1']);
+    assert.deepEqual(resolveInterfacePingTargets('8.8.8.8, 1.1.1.1'), ['8.8.8.8', '1.1.1.1']);
+    assert.deepEqual(resolveInterfacePingTargets('1.1.1.1;rm, 9.9.9.9, 8.8.8.8'), ['9.9.9.9', '8.8.8.8']);
   });
 });
