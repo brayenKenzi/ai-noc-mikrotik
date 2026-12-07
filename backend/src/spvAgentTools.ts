@@ -1,5 +1,11 @@
 import { searchCustomersAcrossFleet } from './customerLookup.js';
-import { runDnsLookup, runRouterTraceroute, runWhoisIpLookup } from './nocDiagnostics.js';
+import {
+  parseMikrotikQueueRateMbps,
+  runDnsLookup,
+  runRouterTraceroute,
+  runWhoisIpLookup,
+} from './nocDiagnostics.js';
+import { summarizeOnuOpticalHistory, type NmsToolSuite } from './nmsTools.js';
 import { validateAndBuildPlaybook } from './playbooks.js';
 import {
   runLiveRouterPing,
@@ -16,6 +22,8 @@ export interface SpvAgentToolDeps {
   readonly approvalStore: ApprovalGateStore;
   readonly nocServerIp: string;
   readonly pingThresholds: PingThresholds;
+  readonly nmsTools?: NmsToolSuite;
+  readonly actor?: string;
   readonly onTicketCreated?: () => void;
 }
 
@@ -208,6 +216,124 @@ export const SPV_GEMINI_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'inspect_top_queues',
+    description:
+      'Cari user/pelanggan Simple Queue penyedot bandwidth tertinggi (Top Bandwidth Talkers) secara live beserta total aggregate download/upload Mbps.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router target (misal ccr, lolan, bango, kotobangon).',
+        },
+        limit: {
+          type: 'NUMBER',
+          description: 'Opsional jumlah top talkers yang ditampilkan (1-30, default 15).',
+        },
+      },
+      required: ['router'],
+    },
+  },
+  {
+    name: 'inspect_mangle_hits',
+    description:
+      'Inspeksi statistik hit, packets, dan gigabytes pada aturan /ip/firewall/mangle di router (diurutkan dari trafik terbesar) untuk analisa trafik FB/TikTok/YouTube/Game.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        router: {
+          type: 'STRING',
+          description: 'Nama atau lokasi router target (misalnya core, ccr).',
+        },
+        filter: {
+          type: 'STRING',
+          description: 'Opsional filter comment, routing-mark, connection-mark, atau address-list (misal TIKTOK, FACEBOOK, YOUTUBE).',
+        },
+      },
+      required: ['router'],
+    },
+  },
+  {
+    name: 'inspect_olt_health_alarms',
+    description:
+      'Cek status kesehatan semua OLT (HiOSO/HSGQ) di ADT Monitoring NMS, jumlah ONU online/offline, daftar alarm PON aktif, dan scan daftar ONU yang redaman optik RX-nya lemah/jelek.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        oltFilter: {
+          type: 'STRING',
+          description: 'Opsional filter nama atau IP OLT (misal MOCIL, MONGONDOW, 192.168.0.97).',
+        },
+        weakRxThresholdDbm: {
+          type: 'NUMBER',
+          description: 'Opsional batas ambang redaman lemah dalam dBm (default -25). Contoh: -24 atau -26.',
+        },
+      },
+    },
+  },
+  {
+    name: 'inspect_onu_optical_customer',
+    description:
+      'Cek detail pelanggan lengkap lintas MikroTik + OLT + GenieACS: status ONU, redaman RX dBm saat ini, statistik riwayat redaman 24 jam (min/max/rata-rata), status PPPoE, trafik, dan ringkasan Wi-Fi modem.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description: 'Nama ONU, username PPPoE, MAC address, atau IP pelanggan.',
+        },
+        includeHistory: {
+          type: 'BOOLEAN',
+          description: 'Opsional ambil riwayat redaman optik 24 jam (default true).',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'inspect_genieacs_wifi',
+    description:
+      'Tarik data modem TR-069 langsung lewat GenieACS (summon live): manufacturer, model, serial number, SSID Wi-Fi, jumlah klien Wi-Fi aktif, dan daftar perangkat tersambung.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description: 'Nama pelanggan, username PPPoE, atau MAC ONU.',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'propose_nms_modem_action',
+    description:
+      'Ajukan usulan perubahan aman (2-Langkah HITL) pada OLT/Modem GenieACS: reboot ONU (reboot_modem) atau ubah SSID/Password Wi-Fi modem (ubah_wifi_pelanggan). TIDAK langsung dieksekusi sebelum Admin mengetik /konfirmasi <ID>.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        actionType: {
+          type: 'STRING',
+          enum: ['reboot_modem', 'ubah_wifi_pelanggan'],
+          description: 'Jenis aksi NMS: reboot_modem atau ubah_wifi_pelanggan.',
+        },
+        query: {
+          type: 'STRING',
+          description: 'Nama pelanggan, username PPPoE, atau MAC ONU target.',
+        },
+        ssid: {
+          type: 'STRING',
+          description: 'Opsional SSID Wi-Fi baru (maks 32 karakter, khusus ubah_wifi_pelanggan).',
+        },
+        password: {
+          type: 'STRING',
+          description: 'Opsional Password Wi-Fi baru (8-63 karakter, khusus ubah_wifi_pelanggan).',
+        },
+      },
+      required: ['actionType', 'query'],
+    },
+  },
+  {
     name: 'lookup_customer',
     description:
       'Cari status online/offline, IP, MAC, uptime, dan kegagalan login pelanggan PPPoE/Hotspot di seluruh router MikroTik.',
@@ -374,6 +500,117 @@ export async function executeSpvAgentTool(
     }
   }
 
+  if (name === 'inspect_olt_health_alarms') {
+    if (!deps.nmsTools?.isConfigured) {
+      return { error: 'ADT Monitoring NMS (OLT & GenieACS) belum dikonfigurasi di server.' };
+    }
+    const oltFilter = asString(rawArgs.oltFilter) || undefined;
+    const rawThreshold =
+      typeof rawArgs.weakRxThresholdDbm === 'number' ? rawArgs.weakRxThresholdDbm : Number(rawArgs.weakRxThresholdDbm);
+    const threshold = Number.isFinite(rawThreshold) && rawThreshold < 0 && rawThreshold > -50 ? rawThreshold : -25;
+    const [health, weakScan] = await Promise.all([
+      deps.nmsTools.cekGangguanJaringan(),
+      deps.nmsTools.scanWeakOpticalOnus(threshold, oltFilter),
+    ]);
+    return {
+      summary: health.summary,
+      weakOpticalOnus: weakScan,
+    };
+  }
+
+  if (name === 'inspect_onu_optical_customer') {
+    if (!deps.nmsTools?.isConfigured) {
+      return { error: 'ADT Monitoring NMS (OLT & GenieACS) belum dikonfigurasi di server.' };
+    }
+    const query = asString(rawArgs.query);
+    if (query.length < 2) return { error: 'Minimal 2 karakter nama, username PPPoE, MAC, atau IP pelanggan.' };
+    const includeHistory = rawArgs.includeHistory !== false;
+    const nmsRes = await deps.nmsTools.cekPelanggan(query);
+    if (nmsRes.items.length === 0) {
+      return { matchesCount: 0, items: [], note: `Pelanggan "${query}" tidak ditemukan di seluruh OLT ADT Monitoring.` };
+    }
+    const top = nmsRes.items[0]!;
+    let opticalHistory24h = null;
+    if (includeHistory && top.mac) {
+      try {
+        const detail = await deps.nmsTools.getOnuDetail(top.oltHost, top.mac, top.index, '1');
+        opticalHistory24h = summarizeOnuOpticalHistory(detail);
+      } catch {
+        opticalHistory24h = null;
+      }
+    }
+    return {
+      matchesCount: nmsRes.items.length,
+      primaryMatchOpticalHistory24h: opticalHistory24h,
+      items: nmsRes.items.slice(0, 6),
+    };
+  }
+
+  if (name === 'inspect_genieacs_wifi') {
+    if (!deps.nmsTools?.isConfigured) {
+      return { error: 'ADT Monitoring NMS (OLT & GenieACS) belum dikonfigurasi di server.' };
+    }
+    const query = asString(rawArgs.query);
+    if (query.length < 2) return { error: 'Minimal 2 karakter nama pelanggan, username PPPoE, atau MAC ONU.' };
+    const res = await deps.nmsTools.cekPerangkatWifi(query);
+    return {
+      foundInOlt: Boolean(res.match),
+      onu: res.match
+        ? {
+            name: res.match.onu.name,
+            oltName: res.match.oltName,
+            oltHost: res.match.oltHost,
+            index: res.match.onu.index,
+            mac: res.match.onu.mac,
+            status: res.match.onu.status,
+            rxDbm: res.match.onu.rx ?? null,
+            pppoeUsername: res.match.onu.pppoe?.username ?? null,
+          }
+        : null,
+      genieacs: res.parsed,
+    };
+  }
+
+  if (name === 'propose_nms_modem_action') {
+    if (!deps.nmsTools?.isConfigured) {
+      return { error: 'ADT Monitoring NMS (OLT & GenieACS) belum dikonfigurasi di server.' };
+    }
+    const actionType = asString(rawArgs.actionType);
+    const query = asString(rawArgs.query);
+    const actor = deps.actor ?? 'SPV AI';
+    if (!query || query.length < 2) {
+      return { error: 'Parameter query pelanggan wajib diisi minimal 2 karakter.' };
+    }
+    if (actionType === 'reboot_modem') {
+      const res = await deps.nmsTools.requestRebootModem(query, actor);
+      return {
+        status: res.pendingAction ? 'PENDING_CONFIRMATION' : 'FAILED',
+        pendingAction: res.pendingAction,
+        formattedText: res.formattedText,
+      };
+    }
+    if (actionType === 'ubah_wifi_pelanggan') {
+      const ssid = asString(rawArgs.ssid) || undefined;
+      const password = typeof rawArgs.password === 'string' && rawArgs.password.length > 0 ? rawArgs.password : undefined;
+      try {
+        const res = await deps.nmsTools.requestUbahWifi({
+          query,
+          ssid,
+          password,
+          requestedBy: actor,
+        });
+        return {
+          status: res.pendingAction ? 'PENDING_CONFIRMATION' : 'FAILED',
+          pendingAction: res.pendingAction,
+          formattedText: res.formattedText,
+        };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : 'Gagal menyiapkan ubah Wi-Fi.' };
+      }
+    }
+    return { error: `actionType NMS "${actionType}" tidak dikenal. Gunakan reboot_modem atau ubah_wifi_pelanggan.` };
+  }
+
   const routerQuery = asString(rawArgs.router);
   const router = resolveRouterByQuery(routerQuery, deps.routers);
   if (!router) {
@@ -487,6 +724,81 @@ export async function executeSpvAgentTool(
         topics: r.topics ?? '',
         message: r.message ?? '',
       })),
+    };
+  }
+
+  if (name === 'inspect_top_queues') {
+    const rawLimit = typeof rawArgs.limit === 'number' ? rawArgs.limit : Number(rawArgs.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.max(Math.round(rawLimit), 1), 30) : 15;
+    const [rows] = await queryRouterCommands(router, deps.resolveSecret(router), [['/queue/simple/print']]);
+    const enabled = (rows ?? []).filter((q) => q.disabled !== 'true');
+    let aggregateUploadMbps = 0;
+    let aggregateDownloadMbps = 0;
+    const ranked = enabled
+      .map((q) => {
+        const parsedRate = parseMikrotikQueueRateMbps(q.rate);
+        if (q.dynamic === 'true' || !q.parent || q.parent === 'none') {
+          aggregateUploadMbps += parsedRate.uploadMbps;
+          aggregateDownloadMbps += parsedRate.downloadMbps;
+        }
+        return {
+          name: q.name ?? '-',
+          target: q.target ?? '-',
+          dynamic: q.dynamic === 'true',
+          parent: q.parent ?? 'none',
+          queueType: q.queue ?? '-',
+          maxLimit: q['max-limit'] ?? '-',
+          downloadMbps: parsedRate.downloadMbps,
+          uploadMbps: parsedRate.uploadMbps,
+          totalMbps: parsedRate.totalMbps,
+          dropped: q.dropped ?? '0/0',
+        };
+      })
+      .sort((a, b) => b.totalMbps - a.totalMbps);
+
+    return {
+      router: router.name,
+      totalQueuesCount: enabled.length,
+      aggregateDownloadMbps: Math.round(aggregateDownloadMbps * 100) / 100,
+      aggregateUploadMbps: Math.round(aggregateUploadMbps * 100) / 100,
+      topQueues: ranked.slice(0, limit),
+    };
+  }
+
+  if (name === 'inspect_mangle_hits') {
+    const filter = asString(rawArgs.filter).toLowerCase();
+    const [rows] = await queryRouterCommands(router, deps.resolveSecret(router), [['/ip/firewall/mangle/print']]);
+    const active = (rows ?? []).filter((r) => r.disabled !== 'true');
+    const filtered = active.filter((r) => {
+      if (!filter) return true;
+      const hay = `${r.comment ?? ''} ${r['new-routing-mark'] ?? ''} ${r['new-connection-mark'] ?? ''} ${r['new-packet-mark'] ?? ''} ${r['dst-address-list'] ?? ''} ${r['src-address-list'] ?? ''} ${r.chain ?? ''} ${r.action ?? ''}`.toLowerCase();
+      return hay.includes(filter);
+    });
+    const ranked = filtered
+      .map((r) => {
+        const bytes = Number.parseFloat(r.bytes ?? '0') || 0;
+        const packets = Number.parseFloat(r.packets ?? '0') || 0;
+        return {
+          chain: r.chain ?? '-',
+          action: r.action ?? '-',
+          newMark: r['new-routing-mark'] ?? r['new-connection-mark'] ?? r['new-packet-mark'] ?? null,
+          dstList: r['dst-address-list'] ?? null,
+          srcList: r['src-address-list'] ?? null,
+          protocol: r.protocol ?? null,
+          dstPort: r['dst-port'] ?? null,
+          packets,
+          bytes,
+          gigabytes: Math.round((bytes / 1_073_741_824) * 1000) / 1000,
+          comment: r.comment ?? null,
+        };
+      })
+      .sort((a, b) => b.bytes - a.bytes);
+
+    return {
+      router: router.name,
+      filter: filter || null,
+      totalMatched: ranked.length,
+      rules: ranked.slice(0, 25),
     };
   }
 

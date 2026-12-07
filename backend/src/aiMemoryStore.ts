@@ -124,6 +124,26 @@ export class AiMemoryStore {
     return this.turns.slice(-limit);
   }
 
+  /**
+   * Returns recent conversation turns for the same channel/sender (`userSource`) within `maxAgeMs`,
+   * preserving chronological order so Gemini can naturally continue multi-turn follow-up questions.
+   */
+  getRecentTurnsForSource(
+    userSource: string,
+    limit = 6,
+    maxAgeMs = 45 * 60_000,
+  ): readonly StoredMemoryTurn[] {
+    const cleanSource = userSource.trim().toLowerCase();
+    if (!cleanSource) return [];
+    const cutoffMs = Date.now() - Math.max(60_000, maxAgeMs);
+    const matched = this.turns.filter((t) => {
+      if ((t.userSource ?? '').trim().toLowerCase() !== cleanSource) return false;
+      const ts = Date.parse(t.timestamp);
+      return Number.isNaN(ts) || ts >= cutoffMs;
+    });
+    return matched.slice(-Math.max(1, limit));
+  }
+
   async recordConversation(
     userSource: string,
     question: string,

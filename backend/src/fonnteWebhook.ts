@@ -139,7 +139,20 @@ export function parseDotPrefixedWaMessage(rawMessage: string): ParsedWaCommand |
     return { prompt: `/${body}`, isMenuHelp: false };
   }
 
-  // Natural-language NOC equipment shortcuts (.tracert, .whois, .dns) map directly into clean SPV prompts
+  // Natural-language optical attenuation lookup (.redaman <nama/pppoe/mac> or .redaman buruk / .onu <target>)
+  const redamanMatch = /^(?:redaman|onu)(?:\s+(.+))?$/i.exec(body);
+  if (redamanMatch) {
+    const arg = (redamanMatch[1] ?? '').trim();
+    if (!arg || /^(?:semua|sfp|olt|buruk|jelek|tinggi|lemah|drop|crs|backbone|all)\b/i.test(arg)) {
+      return {
+        prompt: 'Cek daftar ONU OLT dengan redaman optik lemah/buruk dan redaman SFP CRS backbone sekarang.',
+        isMenuHelp: false,
+      };
+    }
+    return { prompt: `/cek ${arg}`, isMenuHelp: false };
+  }
+
+  // Natural-language NOC equipment shortcuts (.tracert, .whois, .dns, .top, .mangle) map directly into clean SPV prompts
   if (/^tracert\s+/i.test(body)) {
     return { prompt: `Jalankan traceroute ${body.replace(/^tracert\s+/i, '').trim()}`, isMenuHelp: false };
   }
@@ -148,6 +161,20 @@ export function parseDotPrefixedWaMessage(rawMessage: string): ParsedWaCommand |
   }
   if (/^dns\s+/i.test(body)) {
     return { prompt: `Cek DNS lookup lengkap untuk domain ${body.replace(/^dns\s+/i, '').trim()}`, isMenuHelp: false };
+  }
+  if (/^(?:top|top_bandwidth|talkers)(?:\s+(.+))?$/i.test(body)) {
+    const site = body.replace(/^(?:top|top_bandwidth|talkers)\s*/i, '').trim() || 'CCR-Pusat-MomoNet';
+    return {
+      prompt: `Cek top bandwidth talkers (simple queue dengan rate Mbps tertinggi sekarang) di router ${site}.`,
+      isMenuHelp: false,
+    };
+  }
+  if (/^mangle(?:\s+(.+))?$/i.test(body)) {
+    const site = body.replace(/^mangle\s*/i, '').trim() || 'CORE Mongkonai';
+    return {
+      prompt: `Cek statistik hit dan gigabytes rule firewall mangle teratas di router ${site}.`,
+      isMenuHelp: false,
+    };
   }
 
   // Free natural-language question to SPV NOC AI (with leading dot stripped)
@@ -163,9 +190,12 @@ export function buildWaSpvMenuText(): string {
     `PERINTAH CEPAT:`,
     `• .status — Laporan rapi 9 router, pola bandwidth & kesimpulan SPV AI`,
     `• .cek <nama/ip/mac> — Cek pelanggan live (MikroTik + OLT + Modem)`,
+    `• .redaman <nama/mac> — Cek redaman RX ONU pelanggan (atau .redaman buruk)`,
     `• .olt — Cek status 6 OLT & alarm PON aktif`,
     `• .wifi <nama/mac> — Cek SSID & perangkat Wi-Fi modem (GenieACS)`,
     `• .sfp — Cek redaman optik SFP (dBm) semua CRS Backbone`,
+    `• .top [router] — Cek user/queue penyedot bandwidth tertinggi`,
+    `• .mangle [router] — Cek trafik & hit firewall mangle (CORE/CCR)`,
     `• .ping — Cek ping semua router, VLAN & internet`,
     `• .tracert <target> dari <router> — Traceroute hop internet dari router`,
     `• .whois <ip/domain> — Cek WHOIS, ASN, ISP & lokasi IP`,

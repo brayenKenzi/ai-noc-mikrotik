@@ -43,8 +43,27 @@ export function extractCustomerLookupQuery(message: string): string | null {
   const trimmed = message.trim();
   const slashMatch = trimmed.match(/^\/cek(?:@\S+)?\s+(.+)$/i);
   if (slashMatch?.[1]) {
-    const q = slashMatch[1].trim().slice(0, 64);
+    let q = slashMatch[1].trim();
+    const stripped = q.replace(/^(?:redaman|optik|sinyal|onu|modem|pelanggan|user|pppoe|status)\s+/i, '').trim();
+    if (stripped.length >= 2) {
+      q = stripped;
+    }
+    q = q.slice(0, 64);
     return q.length >= 2 ? q : null;
+  }
+
+  const opticalNlMatch = trimmed.match(
+    /^(?:spv(?:\s+noc)?[,:\s]+)?(?:tolong\s+)?(?:cek|lihat|periksa)\s+(?:redaman|optik|sinyal|onu)\s+(?:pelanggan\s+|onu\s+|modem\s+)?["']?(.{2,64})["']?$/i,
+  );
+  if (opticalNlMatch?.[1]) {
+    const candidate = opticalNlMatch[1].replace(/["']$/g, '').trim();
+    if (
+      candidate.length >= 2 &&
+      !GENERIC_NON_CUSTOMER_WORDS.has(candidate.toLowerCase()) &&
+      !/^(?:semua|sfp|crs|olt|buruk|jelek|tinggi|lemah|drop|backbone|all)\b/i.test(candidate)
+    ) {
+      return candidate.slice(0, 64);
+    }
   }
 
   const nlMatch = trimmed.match(

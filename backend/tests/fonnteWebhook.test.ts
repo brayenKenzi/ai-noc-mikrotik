@@ -7,6 +7,8 @@ import {
   parseDotPrefixedWaMessage,
   verifyWebhookSecret,
 } from '../src/fonnteWebhook.js';
+import { extractCustomerLookupQuery } from '../src/customerLookup.js';
+import { detectNmsChatIntent } from '../src/nmsTools.js';
 
 describe('Fonnte 2-Way WhatsApp Webhook (Dot Prefix & Sender Whitelist)', () => {
   it('normalizes Indonesian numbers & group IDs, enforces dot prefix, whitelist, anti-loop & dedup', async () => {
@@ -31,6 +33,15 @@ describe('Fonnte 2-Way WhatsApp Webhook (Dot Prefix & Sender Whitelist)', () => 
     assert.ok(parseDotPrefixedWaMessage('.tracert 1.1.1.1 dari core')?.prompt.includes('traceroute 1.1.1.1 dari core'));
     assert.ok(parseDotPrefixedWaMessage('.whois 1.1.1.1')?.prompt.includes('WHOIS'));
     assert.ok(parseDotPrefixedWaMessage('.dns tiktok.com')?.prompt.includes('DNS lookup'));
+    assert.equal(parseDotPrefixedWaMessage('.redaman barber pit')?.prompt, '/cek barber pit');
+    assert.equal(parseDotPrefixedWaMessage('.onu aya')?.prompt, '/cek aya');
+    assert.ok(parseDotPrefixedWaMessage('.redaman buruk')?.prompt.includes('redaman optik lemah'));
+    assert.ok(parseDotPrefixedWaMessage('.top ccr')?.prompt.includes('top bandwidth talkers'));
+    assert.ok(parseDotPrefixedWaMessage('.mangle core')?.prompt.includes('firewall mangle'));
+    assert.equal(extractCustomerLookupQuery('/cek redaman barber pit'), 'barber pit');
+    assert.equal(extractCustomerLookupQuery('cek redaman barber pit'), 'barber pit');
+    assert.equal(extractCustomerLookupQuery('cek redaman semua onu'), null);
+    assert.deepEqual(detectNmsChatIntent('cek wifi barber pit'), { tool: 'cek_perangkat_wifi', query: 'barber pit' });
     assert.equal(parseDotPrefixedWaMessage('.gimana kondisi jaringan sekarang?')?.prompt, 'gimana kondisi jaringan sekarang?');
 
     // 3. Whitelist matching

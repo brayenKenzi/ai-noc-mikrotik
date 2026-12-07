@@ -528,6 +528,7 @@ export async function generateSpvFleetAnswer(options: {
   readonly pendingApprovals: readonly ApprovalTicket[];
   readonly topologyLinks?: readonly LiveTopologyLink[];
   readonly memoryContext?: SpvMemoryRetrieval;
+  readonly recentChannelTurns?: readonly StoredMemoryTurn[];
   readonly patternContext?: FleetPatternSnapshot;
   readonly learnedInsights?: SpvLearnedKnowledgeContext;
   readonly nmsSummary?: NmsNetworkHealthSummary | null;
@@ -543,6 +544,7 @@ export async function generateSpvFleetAnswer(options: {
     pendingApprovals,
     topologyLinks = [],
     memoryContext,
+    recentChannelTurns = [],
     patternContext,
     learnedInsights,
     nmsSummary,
@@ -675,8 +677,12 @@ export async function generateSpvFleetAnswer(options: {
     `Kamu BISA diajak mengobrol bebas, berdiskusi teknis (RouterOS v6/v7, HTB/FQ-CoDel/SFQ/PCQ, Mangle, PCC Load Balance, BGP, OLT/FTTH, hitung CIR/MIR, buat skrip CLI MikroTik siap paste), DAN kamu punya akses Tools langsung ke seluruh router MikroTik live!`,
     `Aturan penting:`,
     `1. SESUAIKAN GAYA JAWABAN dengan pertanyaan: jika Boss bertanya laporan ringkas gunakan format terstruktur rapi; jika Boss mengajak diskusi teknis atau minta saran/skrip, jawab luwes, cerdas, dan langsung ke solusi seperti rekan engineer senior.`,
-    `2. GUNAKAN TOOLS LENGKAP NOC SECARA AKTIF (run_traceroute, whois_ip_lookup, dns_lookup, run_live_ping, inspect_router_queues, inspect_router_routes, inspect_router_firewall, inspect_router_interfaces, inspect_router_arp_dhcp, inspect_router_logs, lookup_customer) setiap kali Boss meminta traceroute jalur internet, WHOIS/ASN IP, cek DNS domain, memeriksa queue, route, mangle/firewall/address-list, interface drop/error, ARP/DHCP, log router, atau cek koneksi pelanggan agar analisis berbasis kondisi ASLI saat ini, bukan tebakan.`,
-    `3. KEAMANAN MUTLAK (HITL): Jika Boss menyuruh mengubah/eksekusi di router (reset PPPoE, aktifkan port, pindah route backup, blokir IP penyerang), gunakan tool propose_router_action untuk membuat Tiket Approval PENDING. JANGAN PERNAH mengklaim aksi sudah dieksekusi sebelum Boss menekan Approve atau membalas SETUJU <ticketId>.`,
+    `2. GUNAKAN TOOLS LENGKAP NOC SECARA AKTIF:`,
+    `   • MikroTik: run_live_ping, run_traceroute, inspect_router_queues, inspect_top_queues (penyedot bandwidth tertinggi), inspect_mangle_hits (trafik FB/TikTok/YouTube/Game), inspect_router_routes, inspect_router_firewall, inspect_router_interfaces, inspect_router_arp_dhcp, inspect_router_logs, lookup_customer.`,
+    `   • OLT & Modem GenieACS (WAJIB dipakai saat ditanya redaman, ONU, OLT, modem, atau Wi-Fi pelanggan!): inspect_olt_health_alarms, inspect_onu_optical_customer (cek RX dBm + riwayat 24h), inspect_genieacs_wifi.`,
+    `   • Internet/Publik: whois_ip_lookup, dns_lookup.`,
+    `   • Manfaatkan riwayat percakapan sebelumnya pada chat jika Boss menanyakan lanjutan ("whois hop ke-3", "cek modemnya", "bagaimana router itu") tanpa mengulang target.`,
+    `3. KEAMANAN MUTLAK (HITL): Untuk perubahan MikroTik gunakan propose_router_action (butuh Approve Web atau SETUJU <ticketId>); untuk reboot ONU atau ubah Wi-Fi modem gunakan propose_nms_modem_action (butuh /konfirmasi <ID>). JANGAN PERNAH mengklaim aksi sudah dieksekusi sebelum Boss mengonfirmasi.`,
     `4. Prioritaskan data router mode LIVE; bedakan jelas PPPoE Aktif, Mass-Disconnect PPPoE, Hotspot Aktif, dan Host Hotspot; gunakan fiberTopologyMap, longTermMemory, bandwidthUsagePatterns, dan autonomousLearnedKnowledge (termasuk cmkTrafficProfile 500M).`,
     `5. Sebutkan NAMA ROUTER dan NAMA AGEN sesuai JSON, jangan mengarang angka/rule di luar hasil JSON atau hasil tool.`,
     `6. FORMAT TANPA MARKDOWN: Hindari tanda bintang (* atau **) atau pagar (#) sebagai heading markdown; gunakan HURUF KAPITAL untuk judul bagian dan • untuk poin. Untuk perintah MikroTik boleh tulis langsung baris per baris yang bersih.`,
@@ -694,16 +700,23 @@ export async function generateSpvFleetAnswer(options: {
     for (const model of getGeminiModelCandidates(preferredModel)) {
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-        const contents: { role: string; parts: unknown[] }[] = [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Data Live Seluruh Fleet MikroTik (JSON):\n${JSON.stringify(fleetContext)}\n\nPesan / Perintah Owner (Boss): ${question}`,
-              },
-            ],
-          },
-        ];
+        const contents: { role: string; parts: unknown[] }[] = [];
+        for (const turn of recentChannelTurns) {
+          const qText = turn.question?.trim();
+          const aText = turn.reply?.trim();
+          if (qText && aText) {
+            contents.push({ role: 'user', parts: [{ text: qText.slice(0, 500) }] });
+            contents.push({ role: 'model', parts: [{ text: aText.slice(0, 700) }] });
+          }
+        }
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text: `Data Live Seluruh Fleet MikroTik (JSON):\n${JSON.stringify(fleetContext)}\n\nPesan / Perintah Owner (Boss): ${question}`,
+            },
+          ],
+        });
 
         for (let step = 0; step < 4; step++) {
           const bodyPayload: Record<string, unknown> = {

@@ -79,17 +79,100 @@ function bpsToMbps(v: unknown): number | null {
   return Math.round((n / 1_000_000) * 100) / 100;
 }
 
+export interface WeakOpticalOnuItem {
+  readonly oltName: string;
+  readonly oltHost: string;
+  readonly index: string;
+  readonly name: string;
+  readonly mac: string;
+  readonly status: string;
+  readonly rxDbm: number | null;
+  readonly rxDrop: boolean;
+  readonly pppoeUsername: string | null;
+}
+
+export interface OnuOpticalHistorySummary {
+  readonly minRxDbm: number | null;
+  readonly maxRxDbm: number | null;
+  readonly avgRxDbm: number | null;
+  readonly sampleCount: number;
+  readonly offlineSince: string | null;
+}
+
+/**
+ * Summarizes 24h/historical ONU optical attenuation samples returned by `GET /api/onu/detail`.
+ */
+export function summarizeOnuOpticalHistory(detail: Record<string, unknown> | null | undefined): OnuOpticalHistorySummary {
+  if (!detail || typeof detail !== 'object') {
+    return { minRxDbm: null, maxRxDbm: null, avgRxDbm: null, sampleCount: 0, offlineSince: null };
+  }
+  const client = detail.client && typeof detail.client === 'object' ? (detail.client as Record<string, unknown>) : null;
+  const obs =
+    client?.observation && typeof client.observation === 'object'
+      ? (client.observation as Record<string, unknown>)
+      : null;
+  const rawOfflineSince = obs?.offline_since;
+  const offlineSince =
+    typeof rawOfflineSince === 'number' && Number.isFinite(rawOfflineSince)
+      ? new Date(rawOfflineSince).toISOString()
+      : typeof rawOfflineSince === 'string' && rawOfflineSince.trim()
+        ? rawOfflineSince.trim()
+        : null;
+
+  const history = Array.isArray(detail.history) ? (detail.history as Record<string, unknown>[]) : [];
+  const rxValues: number[] = [];
+  for (const h of history) {
+    const val = toNum(h?.rx);
+    if (val !== null && val > -60 && val < 10) {
+      rxValues.push(val);
+    }
+  }
+  if (rxValues.length === 0) {
+    return { minRxDbm: null, maxRxDbm: null, avgRxDbm: null, sampleCount: 0, offlineSince };
+  }
+  const minRxDbm = Math.min(...rxValues);
+  const maxRxDbm = Math.max(...rxValues);
+  const avgRxDbm = Math.round((rxValues.reduce((a, b) => a + b, 0) / rxValues.length) * 100) / 100;
+  return {
+    minRxDbm,
+    maxRxDbm,
+    avgRxDbm,
+    sampleCount: rxValues.length,
+    offlineSince,
+  };
+}
+
 function pickGenieAcsFields(raw: Record<string, unknown> | null | undefined): {
-  readonly ssid: string | null;
+  readonly found: boolean;
+  readonly manufacturer: string | null;
   readonly model: string | null;
   readonly serial: string | null;
+  readonly ssid: string | null;
+  readonly lastInform: string | null;
+  readonly activeClientsCount: number;
   readonly devices: readonly { readonly hostName: string; readonly ip: string; readonly mac: string; readonly rssi: string }[];
 } {
   if (!raw || typeof raw !== 'object') {
-    return { ssid: null, model: null, serial: null, devices: [] };
+    return {
+      found: false,
+      manufacturer: null,
+      model: null,
+      serial: null,
+      ssid: null,
+      lastInform: null,
+      activeClientsCount: 0,
+      devices: [],
+    };
   }
-  const dev = (raw.device && typeof raw.device === 'object' ? (raw.device as Record<string, unknown>) : raw);
-  const wifi = (dev.wifi && typeof dev.wifi === 'object' ? (dev.wifi as Record<string, unknown>) : dev);
+  const dev = raw.device && typeof raw.device === 'object' ? (raw.device as Record<string, unknown>) : raw;
+  const wifi = dev.wifi && typeof dev.wifi === 'object' ? (dev.wifi as Record<string, unknown>) : dev;
+  const found = raw.found !== undefined ? Boolean(raw.found) : Boolean(raw.device || wifi.ssid || dev.serialNumber || dev.serial);
+  const manufacturer =
+    typeof dev.manufacturer === 'string'
+      ? dev.manufacturer
+      : typeof raw.manufacturer === 'string'
+        ? raw.manufacturer
+        : null;
   const ssid =
     typeof wifi.ssid === 'string'
       ? wifi.ssid
@@ -114,6 +197,12 @@ function pickGenieAcsFields(raw: Record<string, unknown> | null | undefined): {
         : typeof raw.serial === 'string'
           ? raw.serial
           : null;
+  const lastInform =
+    typeof dev.lastInform === 'string'
+      ? dev.lastInform
+      : typeof raw.lastInform === 'string'
+        ? raw.lastInform
+        : null;
 
   const rawClients =
     (Array.isArray(raw.clients) && raw.clients) ||
@@ -130,7 +219,19 @@ function pickGenieAcsFields(raw: Record<string, unknown> | null | undefined): {
     rssi: c.rssi !== undefined && c.rssi !== null ? `${c.rssi} dBm` : '-',
   }));
 
-  return { ssid, model, serial, devices };
+  const countCandidate = Number(dev.activeClientsCount ?? dev.totalAssociations ?? devices.length);
+  const activeClientsCount = Number.isFinite(countCandidate) && countCandidate >= 0 ? countCandidate : devices.length;
+
+  return {
+    found,
+    manufacturer,
+    model,
+    serial,
+    ssid,
+    lastInform,
+    activeClientsCount,
+    devices,
+  };
 }
 
 /**
@@ -268,6 +369,62 @@ export class NmsToolSuite {
   }
 
   /**
+   * Scans all OLT rows (or filtered OLT) for ONUs experiencing high optical attenuation (weak RX dBm or rxDrop flag).
+   */
+  async scanWeakOpticalOnus(
+    thresholdDbm = -25,
+    oltFilter?: string,
+  ): Promise<{
+    readonly thresholdDbm: number;
+    readonly totalWeakCount: number;
+    readonly items: readonly WeakOpticalOnuItem[];
+  }> {
+    const olts = await this.client.getOlts();
+    const filterNeedle = oltFilter?.trim().toLowerCase() || '';
+    const matches: WeakOpticalOnuItem[] = [];
+
+    for (const olt of olts) {
+      const oltName = olt.name || olt.host;
+      if (filterNeedle && !oltName.toLowerCase().includes(filterNeedle) && !olt.host.toLowerCase().includes(filterNeedle)) {
+        continue;
+      }
+      const rows = Array.isArray(olt.rows) ? olt.rows : [];
+      for (const onu of rows) {
+        const rxDbm = toNum(onu.rx);
+        const rxDrop = Boolean(onu.rxDrop);
+        const isWeak = rxDrop || (rxDbm !== null && rxDbm <= thresholdDbm);
+        if (!isWeak) continue;
+        matches.push({
+          oltName,
+          oltHost: olt.host,
+          index: onu.index,
+          name: onu.name,
+          mac: onu.mac,
+          status: onu.status,
+          rxDbm,
+          rxDrop,
+          pppoeUsername: onu.pppoe?.username ?? null,
+        });
+      }
+    }
+
+    // Sort worst RX attenuation first (e.g. -31.5 dBm before -26.0 dBm; null at end)
+    matches.sort((a, b) => {
+      const av = a.rxDbm ?? 0;
+      const bv = b.rxDbm ?? 0;
+      if (a.rxDbm === null && b.rxDbm !== null) return 1;
+      if (b.rxDbm === null && a.rxDbm !== null) return -1;
+      return av - bv;
+    });
+
+    return {
+      thresholdDbm,
+      totalWeakCount: matches.length,
+      items: matches.slice(0, 20),
+    };
+  }
+
+  /**
    * Tool 2 (Read-Only): `cek_gangguan_jaringan()`
    * Summarizes active alarms from `GET /api/alarms` and OLT fleet health from `GET /api/olts`.
    */
@@ -360,7 +517,16 @@ export class NmsToolSuite {
       return {
         match: null,
         genieacs: null,
-        parsed: { ssid: null, model: null, serial: null, devices: [] },
+        parsed: {
+          found: false,
+          manufacturer: null,
+          model: null,
+          serial: null,
+          ssid: null,
+          lastInform: null,
+          activeClientsCount: 0,
+          devices: [],
+        },
         formattedText: `CEK PERANGKAT WIFI: Pelanggan "${query}" tidak ditemukan di data OLT ADT Monitoring.`,
       };
     }
@@ -374,9 +540,9 @@ export class NmsToolSuite {
       `• Pelanggan  : ${match.onu.name || match.onu.pppoe?.username || match.onu.mac}`,
       `• OLT / Port : ${match.oltName} (${match.oltHost}) · Index ${match.onu.index}`,
       `• MAC ONU    : ${match.onu.mac} · Status ${match.onu.status}`,
-      `• Model / SN : ${parsed.model ?? '-'} / ${parsed.serial ?? '-'}`,
+      `• Model / SN : ${parsed.manufacturer ? `${parsed.manufacturer} ` : ''}${parsed.model ?? '-'} / ${parsed.serial ?? '-'}`,
       `• SSID WiFi  : ${parsed.ssid ?? '(tidak terbaca / modem belum terhubung TR-069)'}`,
-      `• User Aktif : ${parsed.devices.length} perangkat tersambung`,
+      `• User Aktif : ${parsed.activeClientsCount} perangkat tersambung`,
     ];
 
     if (parsed.devices.length > 0) {
@@ -654,17 +820,17 @@ export function detectNmsChatIntent(text: string): DetectedNmsIntent | null {
   if (wifiSlash?.[1]) return { tool: 'cek_perangkat_wifi', query: wifiSlash[1].trim() };
 
   const wifiNl = trimmed.match(
-    /^(?:spv(?:\s+noc)?[,:\s]+)?(?:cek|lihat)\s+(?:perangkat\s+)?(?:wifi|modem|genieacs)\s+(?:pelanggan\s+)?["']?([a-zA-Z0-9._:@-]+)["']?$/i,
+    /^(?:spv(?:\s+noc)?[,:\s]+)?(?:cek|lihat|periksa)\s+(?:perangkat\s+)?(?:wifi|modem|genieacs)\s+(?:pelanggan\s+)?["']?([a-zA-Z0-9._:@ -]{2,64})["']?$/i,
   );
-  if (wifiNl?.[1]) return { tool: 'cek_perangkat_wifi', query: wifiNl[1].trim() };
+  if (wifiNl?.[1]) return { tool: 'cek_perangkat_wifi', query: wifiNl[1].replace(/["']$/g, '').trim() };
 
   const rebootSlash = trimmed.match(/^\/reboot_modem(?:@\S+)?\s+(.+)$/i);
   if (rebootSlash?.[1]) return { tool: 'reboot_modem', query: rebootSlash[1].trim() };
 
   const rebootNl = trimmed.match(
-    /^(?:spv(?:\s+noc)?[,:\s]+)?(?:tolong\s+)?(?:reboot|restart)\s+(?:modem|onu)\s+(?:pelanggan\s+)?["']?([a-zA-Z0-9._:@-]+)["']?$/i,
+    /^(?:spv(?:\s+noc)?[,:\s]+)?(?:tolong\s+)?(?:reboot|restart)\s+(?:modem|onu)\s+(?:pelanggan\s+)?["']?([a-zA-Z0-9._:@ -]{2,64})["']?$/i,
   );
-  if (rebootNl?.[1]) return { tool: 'reboot_modem', query: rebootNl[1].trim() };
+  if (rebootNl?.[1]) return { tool: 'reboot_modem', query: rebootNl[1].replace(/["']$/g, '').trim() };
 
   // Format: /ubah_wifi <query> | <ssid> | <password>
   const wifiChangeSlash = trimmed.match(/^\/ubah_wifi(?:@\S+)?\s+(.+)$/i);

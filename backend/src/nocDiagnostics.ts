@@ -299,6 +299,26 @@ export async function runWhoisIpLookup(rawTarget: string): Promise<WhoisIpLookup
   };
 }
 
+export function parseMikrotikQueueRateMbps(rawRate: string | undefined): {
+  readonly uploadMbps: number;
+  readonly downloadMbps: number;
+  readonly totalMbps: number;
+} {
+  if (!rawRate || typeof rawRate !== 'string') {
+    return { uploadMbps: 0, downloadMbps: 0, totalMbps: 0 };
+  }
+  const parts = rawRate.trim().split('/');
+  if (parts.length !== 2) {
+    return { uploadMbps: 0, downloadMbps: 0, totalMbps: 0 };
+  }
+  const upBps = Number.parseFloat(parts[0] ?? '0');
+  const downBps = Number.parseFloat(parts[1] ?? '0');
+  const uploadMbps = Number.isFinite(upBps) && upBps > 0 ? Math.round((upBps / 1_000_000) * 100) / 100 : 0;
+  const downloadMbps = Number.isFinite(downBps) && downBps > 0 ? Math.round((downBps / 1_000_000) * 100) / 100 : 0;
+  const totalMbps = Math.round((uploadMbps + downloadMbps) * 100) / 100;
+  return { uploadMbps, downloadMbps, totalMbps };
+}
+
 export async function runDnsLookup(rawDomain: string): Promise<DnsLookupResult> {
   const domain = normalizeDiagnosticHost(rawDomain);
   if (!domain || net.isIP(domain) !== 0 || !VALID_HOSTNAME_OR_IP.test(domain) || domain.startsWith('-')) {

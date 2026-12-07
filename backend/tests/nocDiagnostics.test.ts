@@ -9,6 +9,7 @@ import { executeSpvAgentTool } from '../src/spvAgentTools.js';
 import {
   isPrivateOrReservedIp,
   normalizeDiagnosticHost,
+  parseMikrotikQueueRateMbps,
   parseMikrotikTracerouteRows,
   runWhoisIpLookup,
 } from '../src/nocDiagnostics.js';
@@ -69,5 +70,23 @@ describe('NOC Equipment Diagnostics (Traceroute, WHOIS/ASN SSRF Guard, DNS)', ()
       },
     )) as { error: string };
     assert.ok(res.error.includes('privat') || res.error.includes('lokal'));
+  });
+
+  it('parses MikroTik Simple Queue rate strings (up/down bps) accurately into Mbps', () => {
+    assert.deepEqual(parseMikrotikQueueRateMbps('1500000/24500000'), {
+      uploadMbps: 1.5,
+      downloadMbps: 24.5,
+      totalMbps: 26,
+    });
+    assert.deepEqual(parseMikrotikQueueRateMbps('0/0'), {
+      uploadMbps: 0,
+      downloadMbps: 0,
+      totalMbps: 0,
+    });
+    assert.deepEqual(parseMikrotikQueueRateMbps(undefined), {
+      uploadMbps: 0,
+      downloadMbps: 0,
+      totalMbps: 0,
+    });
   });
 });

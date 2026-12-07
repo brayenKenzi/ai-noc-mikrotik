@@ -449,6 +449,7 @@ export class NocOrchestrator {
     const snapshot = this.buildSnapshot();
     const pending = this.approvalStore.getAll().filter((a) => a.status === 'PENDING');
     const memoryContext = this.aiMemoryStore?.retrieveRelevantContext(question);
+    const recentChannelTurns = this.aiMemoryStore?.getRecentTurnsForSource(userSource, 6);
     const patternContext = this.trafficPatternLearner?.buildFleetPatternContext(snapshot.agents);
     const learnedInsights = this.spvLearningEngine?.buildChatKnowledgeContext();
     const preferredModel = this.fonnteNotifier?.getSettings().geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3-flash-preview';
@@ -466,6 +467,7 @@ export class NocOrchestrator {
       pendingApprovals: pending,
       topologyLinks: snapshot.topologyLinks,
       memoryContext,
+      recentChannelTurns,
       patternContext,
       learnedInsights,
       nmsSummary,
@@ -478,6 +480,8 @@ export class NocOrchestrator {
           approvalStore: this.approvalStore,
           nocServerIp: this.nocServerIp,
           pingThresholds: extThresholds,
+          nmsTools: this.nmsTools,
+          actor: userSource,
           onTicketCreated: () => this.broadcast(),
         }),
       question,
