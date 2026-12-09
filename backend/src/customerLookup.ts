@@ -32,6 +32,112 @@ const GENERIC_NON_CUSTOMER_WORDS = new Set([
   'pppoe',
 ]);
 
+const NON_CUSTOMER_FIRST_WORDS = new Set([
+  'log',
+  'logs',
+  'syslog',
+  'riwayat',
+  'queue',
+  'queues',
+  'htb',
+  'bandwidth',
+  'bw',
+  'trafik',
+  'traffic',
+  'top',
+  'talker',
+  'talkers',
+  'route',
+  'routes',
+  'routing',
+  'bgp',
+  'gateway',
+  'jalur',
+  'mangle',
+  'firewall',
+  'raw',
+  'nat',
+  'filter',
+  'address-list',
+  'addresslist',
+  'interface',
+  'interfaces',
+  'port',
+  'sfp',
+  'vlan',
+  'ether',
+  'uplink',
+  'link',
+  'cmk',
+  'pit',
+  'dede',
+  'arp',
+  'dhcp',
+  'lease',
+  'dns',
+  'whois',
+  'tracert',
+  'traceroute',
+  'ping',
+  'koneksi',
+  'cpu',
+  'ram',
+  'memori',
+  'memory',
+  'suhu',
+  'temp',
+  'uptime',
+  'health',
+  'kondisi',
+  'status',
+  'performa',
+  'router',
+  'jaringan',
+  'anomali',
+  'radius',
+  'hotspot',
+  'olt',
+  'alarm',
+  'gangguan',
+  'backup',
+  'rsc',
+  'topologi',
+  'wifi',
+  'genieacs',
+]);
+
+/**
+ * Returns true if the argument after `cek` refers to a NOC diagnostic / router entity / natural question
+ * rather than a PPPoE/Hotspot/ONU customer lookup.
+ * Note: Customer optical/account qualifiers (`redaman`, `optik`, `onu`, `pelanggan`, `user`) followed by a
+ * customer name (e.g. `redaman barber pit`) return false so fast customer optical lookups still work!
+ */
+export function isNonCustomerCekTarget(rawArg: string): boolean {
+  const clean = rawArg.trim();
+  if (!clean) return true;
+  const words = clean.split(/\s+/);
+  const firstWord = (words[0] ?? '').toLowerCase();
+
+  if (NON_CUSTOMER_FIRST_WORDS.has(firstWord)) {
+    return true;
+  }
+
+  // Fleet-wide optical/account check ("redaman buruk", "redaman semua", "redaman olt") -> Gemini
+  if (['redaman', 'optik', 'sinyal', 'onu', 'modem', 'pelanggan', 'user', 'pppoe'].includes(firstWord)) {
+    const rest = words.slice(1).join(' ').trim();
+    if (!rest || /^(?:semua|sfp|crs|olt|buruk|jelek|tinggi|lemah|drop|backbone|all|router|jaringan)\b/i.test(rest)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (words.length > 4) return true;
+  if (/\b(apakah|kenapa|gimana|bagaimana|berapa|siapa|kapan|mana|dari|tolong|saja)\b/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Extracts a customer username/IP/MAC query from natural-language SPV chat if the admin asks e.g.:
  * - "/cek budi_01"
@@ -44,6 +150,9 @@ export function extractCustomerLookupQuery(message: string): string | null {
   const slashMatch = trimmed.match(/^\/cek(?:@\S+)?\s+(.+)$/i);
   if (slashMatch?.[1]) {
     let q = slashMatch[1].trim();
+    if (isNonCustomerCekTarget(q)) {
+      return null;
+    }
     const stripped = q.replace(/^(?:redaman|optik|sinyal|onu|modem|pelanggan|user|pppoe|status)\s+/i, '').trim();
     if (stripped.length >= 2) {
       q = stripped;

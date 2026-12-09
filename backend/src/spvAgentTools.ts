@@ -195,24 +195,24 @@ export const SPV_GEMINI_TOOL_DECLARATIONS = [
   {
     name: 'inspect_router_logs',
     description:
-      'Baca log sistem langsung (/log/print) dari satu router MikroTik dengan filter kata kunci opsional (pppoe, radius, link, script, dhcp, dll).',
+      'Baca log sistem langsung (/log/print) dari satu router MikroTik atau semua router live (jika router dikosongkan atau diisi "all") dengan filter kata kunci opsional (misal spma, pppoe, radius, link, script, dhcp).',
     parameters: {
       type: 'OBJECT',
       properties: {
         router: {
           type: 'STRING',
-          description: 'Nama atau lokasi router target.',
+          description: 'Opsional nama/lokasi router target. Kosongkan atau isi "all" untuk mencari log di semua router live.',
         },
         keyword: {
           type: 'STRING',
-          description: 'Opsional kata kunci filter pesan/topics log.',
+          description: 'Opsional kata kunci inti filter pesan/topics log (misal "spma", bukan "log spma").',
         },
         limit: {
           type: 'NUMBER',
-          description: 'Opsional jumlah log terbaru (1-40, default 20).',
+          description: 'Opsional jumlah log terbaru (1-40, default 25).',
         },
       },
-      required: ['router'],
+      required: [],
     },
   },
   {
@@ -611,6 +611,87 @@ export async function executeSpvAgentTool(
     return { error: `actionType NMS "${actionType}" tidak dikenal. Gunakan reboot_modem atau ubah_wifi_pelanggan.` };
   }
 
+  if (name === 'inspect_router_logs') {
+    const rawRouter = asString(rawArgs.router);
+    const keyword = asString(rawArgs.keyword).toLowerCase();
+    const rawLimit = typeof rawArgs.limit === 'number' ? rawArgs.limit : Number(rawArgs.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.max(Math.round(rawLimit), 1), 40) : 25;
+
+    const matchLog = (r: Record<string, string>) => {
+      if (!keyword) return true;
+      const hay = `${r.topics ?? ''} ${r.message ?? ''}`.toLowerCase();
+      return hay.includes(keyword);
+    };
+
+    if (rawRouter && !/^(all|semua|\*)$/i.test(rawRouter)) {
+      const targetRouter = resolveRouterByQuery(rawRouter, deps.routers);
+      if (!targetRouter) {
+        return { error: `Router "${rawRouter}" tidak ditemukan.` };
+      }
+      const [rows] = await queryRouterCommands(targetRouter, deps.resolveSecret(targetRouter), [['/log/print']]);
+      const matched = (rows ?? []).filter(matchLog);
+      const newest = matched.slice(-limit).reverse();
+      return {
+        router: targetRouter.name,
+        keyword: keyword || null,
+        totalMatched: matched.length,
+        logs: newest.map((r) => ({
+          router: targetRouter.name,
+          time: r.time ?? '',
+          topics: r.topics ?? '',
+          message: r.message ?? '',
+        })),
+      };
+    }
+
+    const liveRouters = deps.routers.filter((r) => !r.simulated);
+    const scanTargets = liveRouters.length > 0 ? liveRouters : deps.routers;
+    const perRouterLimit = keyword ? Math.min(limit, 15) : 5;
+    const outcomes = await Promise.allSettled(
+      scanTargets.map(async (r) => {
+        const [rows] = await queryRouterCommands(r, deps.resolveSecret(r), [['/log/print']]);
+        const matched = (rows ?? []).filter(matchLog);
+        return {
+          router: r.name,
+          matchedCount: matched.length,
+          logs: matched
+            .slice(-perRouterLimit)
+            .reverse()
+            .map((row) => ({
+              router: r.name,
+              time: row.time ?? '',
+              topics: row.topics ?? '',
+              message: row.message ?? '',
+            })),
+        };
+      }),
+    );
+
+    const combinedLogs: { readonly router: string; readonly time: string; readonly topics: string; readonly message: string }[] = [];
+    const failedRouters: string[] = [];
+    let totalMatched = 0;
+
+    for (let i = 0; i < outcomes.length; i++) {
+      const out = outcomes[i]!;
+      const r = scanTargets[i]!;
+      if (out.status === 'fulfilled') {
+        totalMatched += out.value.matchedCount;
+        combinedLogs.push(...out.value.logs);
+      } else {
+        failedRouters.push(r.name);
+      }
+    }
+
+    return {
+      router: 'SEMUA ROUTER LIVE',
+      routersScanned: scanTargets.length - failedRouters.length,
+      failedRouters,
+      keyword: keyword || null,
+      totalMatched,
+      logs: combinedLogs.slice(0, limit),
+    };
+  }
+
   const routerQuery = asString(rawArgs.router);
   const router = resolveRouterByQuery(routerQuery, deps.routers);
   if (!router) {
@@ -700,29 +781,6 @@ export async function executeSpvAgentTool(
         status: r.status ?? null,
         expiresAfter: r['expires-after'] ?? null,
         comment: r.comment ?? null,
-      })),
-    };
-  }
-
-  if (name === 'inspect_router_logs') {
-    const keyword = asString(rawArgs.keyword).toLowerCase();
-    const rawLimit = typeof rawArgs.limit === 'number' ? rawArgs.limit : Number(rawArgs.limit);
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.max(Math.round(rawLimit), 1), 40) : 20;
-    const [rows] = await queryRouterCommands(router, deps.resolveSecret(router), [['/log/print']]);
-    const matched = (rows ?? []).filter((r) => {
-      if (!keyword) return true;
-      const hay = `${r.topics ?? ''} ${r.message ?? ''}`.toLowerCase();
-      return hay.includes(keyword);
-    });
-    const newest = matched.slice(-limit).reverse();
-    return {
-      router: router.name,
-      keyword: keyword || null,
-      totalMatched: matched.length,
-      logs: newest.map((r) => ({
-        time: r.time ?? '',
-        topics: r.topics ?? '',
-        message: r.message ?? '',
       })),
     };
   }

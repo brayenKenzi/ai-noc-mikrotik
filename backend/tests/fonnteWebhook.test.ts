@@ -41,6 +41,15 @@ describe('Fonnte 2-Way WhatsApp Webhook (Dot Prefix & Sender Whitelist)', () => 
     assert.equal(extractCustomerLookupQuery('/cek redaman barber pit'), 'barber pit');
     assert.equal(extractCustomerLookupQuery('cek redaman barber pit'), 'barber pit');
     assert.equal(extractCustomerLookupQuery('cek redaman semua onu'), null);
+    assert.equal(extractCustomerLookupQuery('/cek log spma'), null);
+    assert.equal(extractCustomerLookupQuery('cek log spma'), null);
+    assert.equal(parseDotPrefixedWaMessage('.cek log spma')?.prompt, 'cek log spma');
+    assert.equal(parseDotPrefixedWaMessage('/cek log spma')?.prompt, 'cek log spma');
+    assert.equal(parseDotPrefixedWaMessage('.cek queue lolan')?.prompt, 'cek queue lolan');
+    assert.equal(parseDotPrefixedWaMessage('.cek wifi barber pit')?.prompt, 'cek wifi barber pit');
+    assert.equal(parseDotPrefixedWaMessage('.ping tiktok dari lolan')?.prompt, 'ping tiktok dari lolan');
+    assert.equal(parseDotPrefixedWaMessage('.status router lolan gimana?')?.prompt, 'status router lolan gimana?');
+    assert.equal(parseDotPrefixedWaMessage('.cek budi')?.prompt, '/cek budi');
     assert.deepEqual(detectNmsChatIntent('cek wifi barber pit'), { tool: 'cek_perangkat_wifi', query: 'barber pit' });
     assert.equal(parseDotPrefixedWaMessage('.gimana kondisi jaringan sekarang?')?.prompt, 'gimana kondisi jaringan sekarang?');
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { sanitizePlainAiText } from './antigravityBridge.js';
+import { isNonCustomerCekTarget } from './customerLookup.js';
 
 export interface FonnteIncomingPayload {
   readonly device?: string;
@@ -87,55 +88,68 @@ export function parseDotPrefixedWaMessage(rawMessage: string): ParsedWaCommand |
     return { prompt: '', isMenuHelp: true };
   }
 
-  // Map `.command` shortcuts to SPV NOC / Telegram slash equivalents
-  if (/^(status|rekap)\b/i.test(body)) {
+  // Map standalone `.command` shortcuts to SPV NOC equivalents; natural sentences pass through to AI!
+  if (/^(status|rekap)$/i.test(body)) {
     return {
       prompt:
         'SPV NOC, berikan laporan ringkas yang rapi untuk semua router live sekarang beserta analisa pola bandwidth, redaman SFP semua CRS, dan kesimpulan SPV AI.',
       isMenuHelp: false,
     };
   }
-  if (/^sfp\b/i.test(body)) {
+  if (/^sfp$/i.test(body)) {
     return {
       prompt: 'Cek redaman optik modul SFP (RX/TX dBm dan suhu) di semua CRS Backbone dan router sekarang.',
       isMenuHelp: false,
     };
   }
-  if (/^links?\b/i.test(body)) {
+  if (/^links?$/i.test(body)) {
     return {
       prompt: 'Cek status seluruh link backbone di semua CRS, redaman SFP, serta jalur VLAN utama dan hasil ping internet sekarang.',
       isMenuHelp: false,
     };
   }
-  if (/^topologi\b/i.test(body)) {
+  if (/^topologi$/i.test(body)) {
     return {
       prompt: 'Laporkan peta topologi kabel fiber yang sudah terhubung beserta status dan trafik live tiap jalurnya.',
       isMenuHelp: false,
     };
   }
-  if (/^ping\b/i.test(body)) {
+  if (/^ping$/i.test(body)) {
     return {
       prompt: 'Cek ping semua router live dan internet 1.1.1.1 serta 8.8.8.8 sekarang.',
       isMenuHelp: false,
     };
   }
-  if (/^hotspot\b/i.test(body)) {
+  if (/^hotspot$/i.test(body)) {
     return {
       prompt: 'Berapa total user hotspot aktif dan apakah ada user hotspot yang gagal login di semua router sekarang?',
       isMenuHelp: false,
     };
   }
-  if (/^anomali\b/i.test(body)) {
+  if (/^anomali$/i.test(body)) {
     return {
       prompt: 'Apakah ada anomali, CPU kritis, ping membengkak, atau RADIUS timeout dari laporan agen NOC?',
       isMenuHelp: false,
     };
   }
 
-  // Slash-mapped direct tools (.cek, .olt, .alarm_olt, .wifi, .reboot_modem, .ubah_wifi, .konfirmasi, .batal, .backup_rsc, .ingat)
-  if (
-    /^(cek|olt|alarm_olt|gangguan_olt|wifi|reboot_modem|ubah_wifi|konfirmasi|batal|backup_rsc|ingat)\b/i.test(body)
-  ) {
+  // Flexible `.cek <target>`: non-customer NOC queries (`.cek log spma`, `.cek queue lolan`) pass through as natural language!
+  const cekMatch = /^cek(?:\s+(.+))?$/i.exec(body);
+  if (cekMatch) {
+    const arg = (cekMatch[1] ?? '').trim();
+    if (!arg || isNonCustomerCekTarget(arg)) {
+      return { prompt: body, isMenuHelp: false };
+    }
+    return { prompt: `/${body}`, isMenuHelp: false };
+  }
+
+  // Standalone OLT shortcut vs multi-word OLT question
+  if (/^(olt|alarm_olt|gangguan_olt)$/i.test(body)) {
+    return { prompt: `/${body}`, isMenuHelp: false };
+  }
+
+  // Direct slash-mapped tools (.wifi, .reboot_modem, .ubah_wifi, .konfirmasi, .batal, .backup_rsc, .ingat)
+  if (/^(wifi|reboot_modem|ubah_wifi|konfirmasi|batal|backup_rsc|ingat)\b/i.test(body)) {
     return { prompt: `/${body}`, isMenuHelp: false };
   }
 
